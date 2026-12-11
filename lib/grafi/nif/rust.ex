@@ -29,7 +29,6 @@ defmodule Grafi.NIF.Rust do
   require Logger
 
   @available_key {__MODULE__, :available}
-  @crate "grafi_rs"
 
   # ── Compile time: find or build the library ───────────────────────────
   #
@@ -42,6 +41,7 @@ defmodule Grafi.NIF.Rust do
   # `@doc false`, hence the `~> 0.10.1` pin in mix.exs.
 
   project = Mix.Project.config()
+  crate = "grafi_rs"
   version = Keyword.fetch!(project, :version)
   enabled? = Application.compile_env(:grafi, :rust_nif, true)
   truthy = ["1", "true"]
@@ -73,11 +73,11 @@ defmodule Grafi.NIF.Rust do
         # Through a variable: Rustler is an optional dependency, so the
         # module does not exist when a consumer compiles a release.
         compiler = Rustler.Compiler
-        config = compiler.compile_crate(:grafi, [], otp_app: :grafi, crate: @crate)
+        config = compiler.compile_crate(:grafi, [], otp_app: :grafi, crate: crate)
 
         # The library is a resource too: a build directory restored without
         # it (a CI cache, a cleaned priv/) must rebuild, not load nothing.
-        library = Path.join("priv/native", "#{@crate}.#{extension}")
+        library = Path.join("priv/native", "#{crate}.#{extension}")
         {:ok, config.load_from, [library | config.external_resources]}
 
       true ->
@@ -86,7 +86,7 @@ defmodule Grafi.NIF.Rust do
         precompiled =
           RustlerPrecompiled.__using__(__MODULE__,
             otp_app: :grafi,
-            crate: @crate,
+            crate: crate,
             version: version,
             base_url: "#{Keyword.fetch!(project, :source_url)}/releases/download/v#{version}",
             # One artefact per target, built by release.yml.

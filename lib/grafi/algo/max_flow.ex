@@ -248,8 +248,9 @@ defmodule Grafi.Algo.MaxFlow do
 
   defp dinic_native(nif, g, source, sink) do
     if source === sink do
-      {:ok, %{flow: 0.0, flows: %{}}}
+      {:ok, %{flow: 0, flows: %{}}}
     else
+      int? = integer_capacities?(g)
       {idx, csr} = Graph.to_csr(g)
       s_idx = Map.fetch!(idx, source)
       t_idx = Map.fetch!(idx, sink)
@@ -260,10 +261,10 @@ defmodule Grafi.Algo.MaxFlow do
 
           flows =
             Map.new(raw_flows, fn {u, v, f} ->
-              {{elem(verts, u), elem(verts, v)}, f}
+              {{elem(verts, u), elem(verts, v)}, normalize_num(f, int?)}
             end)
 
-          {:ok, %{flow: total, flows: flows}}
+          {:ok, %{flow: normalize_num(total, int?), flows: flows}}
 
         {:error, :negative_weight} ->
           {:error, :negative_capacity}
@@ -280,12 +281,13 @@ defmodule Grafi.Algo.MaxFlow do
     if source === sink do
       {:ok,
        %{
-         cut_value: 0.0,
+         cut_value: 0,
          source_side: MapSet.new([source]),
          sink_side: MapSet.delete(all_v, source),
          cut_edges: []
        }}
     else
+      int? = integer_capacities?(g)
       {idx, csr} = Graph.to_csr(g)
       s_idx = Map.fetch!(idx, source)
       t_idx = Map.fetch!(idx, sink)
@@ -299,7 +301,7 @@ defmodule Grafi.Algo.MaxFlow do
 
           {:ok,
            %{
-             cut_value: total,
+             cut_value: normalize_num(total, int?),
              source_side: source_side,
              sink_side: sink_side,
              cut_edges: cut_edges
@@ -313,6 +315,23 @@ defmodule Grafi.Algo.MaxFlow do
       end
     end
   end
+
+  defp integer_capacities?(%Graph{out_edges: out}) do
+    Enum.all?(out, fn {_u, targets} ->
+      Enum.all?(targets, fn {_v, edges} ->
+        Enum.all?(edges, &is_integer(&1.weight))
+      end)
+    end)
+  end
+
+  defp normalize_num(x, _int?) when x == 0.0, do: 0
+
+  defp normalize_num(x, true) do
+    t = trunc(x)
+    if t == x, do: t, else: x
+  end
+
+  defp normalize_num(x, false), do: x
 
   # ── Validation ────────────────────────────────────────────────────────
 
