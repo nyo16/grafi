@@ -132,8 +132,12 @@ defmodule Grafi.Algo.KShortestPathTest do
     test "unknown options raise ArgumentError" do
       g = Graph.new() |> Graph.add_edge(:a, :b)
 
-      assert_raise ArgumentError, ~r/unknown keys \[:engine\]/, fn ->
-        KShortestPath.yen(g, :a, :b, 2, engine: :elixir)
+      assert_raise ArgumentError, ~r/unknown keys \[:bogus\]/, fn ->
+        KShortestPath.yen(g, :a, :b, 2, bogus: true)
+      end
+
+      assert_raise ArgumentError, ~r/:auto, :nif, :rust, :igraph or :elixir/, fn ->
+        KShortestPath.yen(g, :a, :b, 2, engine: :bogus)
       end
     end
 

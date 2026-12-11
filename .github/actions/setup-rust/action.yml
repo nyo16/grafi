@@ -1,0 +1,27 @@
+name: Set up Rust
+description: >
+  Install the toolchain pinned in native/grafi_rs/rust-toolchain.toml with the
+  runner's rustup, and cache cargo's registry and the crate's build directory.
+  No third-party action: GitHub-hosted runners ship rustup.
+
+runs:
+  using: composite
+  steps:
+    # `rustup toolchain install` without arguments installs what the
+    # toolchain file names, components included.
+    - name: Install the pinned toolchain
+      shell: bash
+      working-directory: native/grafi_rs
+      run: |
+        rustup toolchain install
+        cargo --version
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          native/grafi_rs/target
+        key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('native/grafi_rs/rust-toolchain.toml', 'native/grafi_rs/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-cargo-

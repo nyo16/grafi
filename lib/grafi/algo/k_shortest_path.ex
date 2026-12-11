@@ -3,7 +3,8 @@ defmodule Grafi.Algo.KShortestPath do
   K-shortest loopless paths via Yen's algorithm.
 
   Returns up to `k` simple (loopless) paths from `source` to `target`,
-  sorted by total weight ascending. Pure Elixir.
+  sorted by total weight ascending. Dispatches to the Rust NIF when
+  available, with a pure-Elixir fallback.
 
   ## Complexity
 
@@ -15,7 +16,9 @@ defmodule Grafi.Algo.KShortestPath do
 
   alias Grafi.Algo.MinHeap
   alias Grafi.Algo.ShortestPath
+  alias Grafi.Args
   alias Grafi.Graph
+  alias Grafi.NIF
 
   @doc """
   Computes up to `k` loopless shortest paths from `source` to `target`,
@@ -30,7 +33,11 @@ defmodule Grafi.Algo.KShortestPath do
   Undirected graphs are supported: an undirected edge is forbidden in both
   directions while a spur path is searched.
 
-  It takes no options yet; unknown options raise `ArgumentError`.
+  ## Options
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, uses the Rust NIF whenever available, else pure Elixir.
+
+  Unknown options raise `ArgumentError`.
 
   ## Examples
 
@@ -44,9 +51,10 @@ defmodule Grafi.Algo.KShortestPath do
   """
   @spec yen(Graph.t(), any(), any(), pos_integer(), keyword()) ::
           {:ok, [{[any()], number()}]}
-          | {:error, :no_such_vertex | :no_path | :negative_weight}
+          | {:error, :no_such_vertex | :no_path | :negative_weight | :nif_not_available}
   def yen(%Graph{} = g, source, target, k, opts \\ []) when is_integer(k) and k > 0 do
-    _ = Keyword.validate!(opts, [])
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
 
     cond do
       not Graph.has_vertex?(g, source) ->
@@ -55,17 +63,51 @@ defmodule Grafi.Algo.KShortestPath do
       not Graph.has_vertex?(g, target) ->
         {:error, :no_such_vertex}
 
+      Args.negative_weight?(g) ->
+        {:error, :negative_weight}
+
       source === target ->
         {:ok, [{[source], 0.0}]}
 
       true ->
-        case ShortestPath.dijkstra(g, source, target, engine: :elixir) do
-          {:ok, {path, _weight} = first} ->
-            {:ok, yen_loop(g, target, k, [first], 1, MinHeap.new(), MapSet.new([path]))}
+        case NIF.engine(g, opts, engines: [:rust], prefer: :nif) do
+          {:native, nif} ->
+            yen_native(nif, g, source, target, k)
 
-          {:error, _} = err ->
-            err
+          :elixir ->
+            case ShortestPath.dijkstra(g, source, target, engine: :elixir) do
+              {:ok, {path, _weight} = first} ->
+                {:ok, yen_loop(g, target, k, [first], 1, MinHeap.new(), MapSet.new([path]))}
+
+              {:error, _} = err ->
+                err
+            end
+
+          {:error, _} = error ->
+            error
         end
+    end
+  end
+
+  defp yen_native(nif, g, source, target, k) do
+    {idx, csr} = Graph.to_csr(g)
+    s_idx = Map.fetch!(idx, source)
+    t_idx = Map.fetch!(idx, target)
+
+    case NIF.call(nif.nif_yen(csr, s_idx, t_idx, min(k, 0x7FFF_FFFF_FFFF_FFFF))) do
+      {:ok, paths} ->
+        mapped =
+          Enum.map(paths, fn {indices, weight} ->
+            {Enum.map(indices, &elem(csr.vertices, &1)), weight}
+          end)
+
+        {:ok, mapped}
+
+      :no_path ->
+        {:error, :no_path}
+
+      {:error, _} = error ->
+        error
     end
   end
 

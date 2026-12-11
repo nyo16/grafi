@@ -1,0 +1,24 @@
+# cargo-about configuration: generates LICENSES/RUST-THIRD-PARTY.md, the
+# licence notices of the crates compiled into the Rust NIF. Regenerate with
+#
+#   cargo fetch --locked
+#   cargo about generate --frozen --fail about.hbs -o ../../LICENSES/RUST-THIRD-PARTY.md
+#
+# `--frozen` reads the licences from the crate sources named in Cargo.lock
+# only (no network lookup), so the output depends on the lockfile alone. CI
+# fails when the committed file differs. The accepted list mirrors deny.toml.
+accepted = ["MIT", "Apache-2.0", "ISC", "Unicode-3.0"]
+
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+]
+
+# The oracle crates are for tests only.
+ignore-dev-dependencies = true
+# grafi_rs itself (unpublished) is Grafi's own code, covered by LICENSE.
+private = { ignore = true }

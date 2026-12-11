@@ -1,24 +1,28 @@
 defmodule Grafi.Args do
   @moduledoc false
   # Argument validation shared by the NIF-capable algorithms. It runs before
-  # engine dispatch, so both engines reject exactly the same inputs with
+  # engine dispatch, so all engines reject exactly the same inputs with
   # ArgumentError.
 
   alias Grafi.Graph
 
+  @engines [:auto, :nif, :rust, :igraph, :elixir]
+
   @doc """
   Fetches `:engine` from `opts` (default `:auto`), raising `ArgumentError`
-  unless it is `:auto`, `:nif` or `:elixir`. Call it before any early return
-  so an invalid engine is rejected on every input.
+  unless it is one of `:auto`, `:nif`, `:rust`, `:igraph` or `:elixir`. Call
+  it before any early return so an invalid engine is rejected on every input.
   """
-  @spec engine!(keyword()) :: :auto | :nif | :elixir
+  @spec engine!(keyword()) :: :auto | :nif | :rust | :igraph | :elixir
   def engine!(opts) do
     case Keyword.get(opts, :engine, :auto) do
-      engine when engine in [:auto, :nif, :elixir] ->
+      engine when engine in @engines ->
         engine
 
       other ->
-        raise ArgumentError, "expected :engine to be :auto, :nif or :elixir, got: #{inspect(other)}"
+        raise ArgumentError,
+              "expected :engine to be :auto, :nif, :rust, :igraph or :elixir, " <>
+                "got: #{inspect(other)}"
     end
   end
 
@@ -31,12 +35,24 @@ defmodule Grafi.Args do
   def float!(opts, key, default, valid?, expected) do
     value = Keyword.get(opts, key, default)
 
-    if is_number(value) and valid?.(value * 1.0) do
-      value * 1.0
+    with {:ok, f} <- to_finite_float(value),
+         true <- valid?.(f) do
+      f
     else
-      raise ArgumentError, "expected #{inspect(key)} to be #{expected}, got: #{inspect(value)}"
+      _ ->
+        raise ArgumentError, "expected #{inspect(key)} to be #{expected}, got: #{inspect(value)}"
     end
   end
+
+  defp to_finite_float(value) when is_float(value), do: {:ok, value}
+
+  defp to_finite_float(value) when is_integer(value) do
+    {:ok, :erlang.float(value)}
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp to_finite_float(_), do: :error
 
   @doc "Fetches `key` as a positive integer, raising `ArgumentError` otherwise."
   @spec pos_integer!(keyword(), atom(), pos_integer()) :: pos_integer()

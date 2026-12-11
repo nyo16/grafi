@@ -1,0 +1,43 @@
+[package]
+name = "grafi_rs"
+# Not the package version: artefacts are named after the Hex version in mix.exs.
+version = "0.1.0"
+edition = "2021"
+# rustler 0.39's floor. Binds CI, contributors and forced source builds only;
+# consumers of a release get a precompiled library.
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "grafi_rs"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = { version = "0.39", default-features = false }
+
+[features]
+# One artefact per target: NIF 2.17 is OTP 26-28, and OTP 29 (2.18) loads it.
+default = ["nif_version_2_17"]
+nif_version_2_17 = ["rustler/nif_version_2_17"]
+
+[profile.release]
+# rustler catches panics at the NIF boundary; "abort" would take the VM down
+# (and rustler 0.39 refuses to build with it).
+panic = "unwind"
+lto = true
+codegen-units = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+
+# Test oracles only: nothing here is linked into the NIF.
+[dev-dependencies]
+petgraph = "0.8"
+rustworkx-core = "0.18"

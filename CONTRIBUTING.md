@@ -9,10 +9,10 @@ patches, new algorithms, and documentation are all fair game.
 Prerequisites:
 
 - Elixir 1.18+ and Erlang/OTP 26+
-- A C++17 toolchain (`clang++` or `g++`) — only if you want to build
-  the NIF
-- [igraph](https://igraph.org) >= 1.0 C library (optional, for NIF
-  acceleration)
+- Rust toolchain >= 1.91 (optional; `native/grafi_rs/rust-toolchain.toml` pins
+  the version used in CI) — only if you want to build the Rust NIF locally
+- A C++17 toolchain (`clang++` or `g++`) and [igraph](https://igraph.org)
+  >= 1.0 (optional) — only if you want to build the igraph NIF locally
 
 ```bash
 # macOS
@@ -31,35 +31,38 @@ mix deps.get
 mix compile
 ```
 
-In a git checkout the NIF is always built from source (never downloaded).
-If igraph >= 1.0 is not found, the build prints
-`grafi: igraph >= 1.0 not found; building without NIF (pure Elixir)` and
-succeeds; set `GRAFI_REQUIRE_NIF=1` to make that an error, or
-`IGRAPH_DIR=/prefix` to pick a specific igraph install.
+In a git checkout both NIFs are built from source (never downloaded). Both
+toolchains are optional: without `cargo`, the Rust NIF prints a notice and is
+skipped (`GRAFI_REQUIRE_RUST_NIF=1` makes that an error); without igraph >=
+1.0, the igraph NIF prints `grafi: igraph >= 1.0 not found; building without
+NIF (pure Elixir)` and succeeds (`GRAFI_REQUIRE_NIF=1` makes that an error,
+or set `IGRAPH_DIR=/prefix`).
 
 ## Running tests
 
 ```bash
-mix test                                  # default suite
-GRAFI_NIF_THRESHOLD=0 mix test            # NIF for every graph size
-GRAFI_NIF_ENABLED=false mix test          # force pure-Elixir paths
+mix test                                                     # default suite
+GRAFI_NIF_THRESHOLD=0 GRAFI_NATIVE_PREFERENCE=rust mix test  # Rust NIF for every size
+GRAFI_NIF_THRESHOLD=0 GRAFI_NATIVE_PREFERENCE=igraph mix test # igraph NIF for every size
+GRAFI_NIF_ENABLED=false mix test                             # force pure-Elixir paths
 ```
 
-`:nif` tests run automatically when the NIF is loaded; `:no_nif` tests
-run only without it (e.g. under `GRAFI_NIF_ENABLED=false`). No
-`--include` flag is needed.
+`:rust_nif`, `:igraph_nif` and `:nif` tests run automatically when the
+corresponding engine is loaded; `:no_nif` tests run only without any native
+engine (e.g. under `GRAFI_NIF_ENABLED=false`). No `--include` flag is needed.
 
-CI runs all three modes and merges their coverage. To reproduce it:
+CI runs five engine modes (default, Rust, igraph, default preference with
+threshold 0, and pure Elixir) and merges their coverage against a 90% floor.
+
+For the Rust crate on its own:
 
 ```bash
-mix test --cover --export-coverage default
-GRAFI_NIF_THRESHOLD=0 mix test --cover --export-coverage nif
-GRAFI_NIF_ENABLED=false mix test --cover --export-coverage elixir
-mix test.coverage
+cd native/grafi_rs
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo deny check
 ```
-
-The 85% coverage floor applies to the merged report, not to a single
-mode.
 
 Property tests use `stream_data` and run as part of the default
 suite. Please add tests for any new algorithm or bug fix — see
@@ -68,11 +71,11 @@ suite. Please add tests for any new algorithm or bug fix — see
 ## Benchmarks
 
 ```bash
-mix bench
+mix bench                  # single-engine complexity scenarios (optional substring filters)
+mix bench engines          # Benchee comparison across loaded native engines (Rust, igraph) and Elixir
 ```
 
-This runs `bench/run.exs` with Benchee and compares Grafi (Elixir),
-Grafi (NIF, if available), and `:digraph` where applicable.
+Both modes run via `bench/run.exs`.
 
 ## Examples
 
@@ -104,42 +107,45 @@ existing style — no marketing copy in docs.
 
 ## NIF development
 
-The C++ side lives in `c_src/`:
+Grafi has two native engines sharing one term contract (same function names,
+arities, return terms and error atoms):
 
-- `c_src/grafi_nif.h` — declarations and the fine bindings layer
-- `c_src/grafi_nif.cpp` — implementations that call into igraph
-
-To rebuild after a change:
-
-```bash
-make clean && mix compile
-```
+- **Rust (`native/grafi_rs/`):** the default native engine (`Grafi.NIF.Rust`).
+  Pure safe Rust (`#![forbid(unsafe_code)]`, clippy denies `unwrap_used`,
+  `expect_used`, `indexing_slicing`), single-threaded, iterative (no
+  recursion on the 320 KiB dirty-scheduler stack), deterministic. If
+  `Cargo.lock` changes, regenerate `LICENSES/RUST-THIRD-PARTY.md` with
+  `cargo about generate --frozen --fail about.hbs -o ../../LICENSES/RUST-THIRD-PARTY.md`.
+- **C++ / igraph (`c_src/`):** the optional igraph bridge (`Grafi.NIF`).
+  `c_src/grafi_nif.h` (declarations and `fine` bindings) and
+  `c_src/grafi_nif.cpp` (implementations). Rebuild after a C++ change with
+  `make clean && mix compile` (`make clean` leaves `priv/native/` untouched).
 
 igraph reference: https://igraph.org/c/doc/
 
 ### Adding a new NIF
 
-1. Declare the function in `c_src/grafi_nif.h`.
-2. Implement it in `c_src/grafi_nif.cpp`, wrap the body in `run_nif`
-   (which installs igraph's thread-local handlers), and register it in
-   the `nif_funcs` table with `ERL_NIF_DIRTY_JOB_CPU_BOUND`.
-3. Add a `@doc false` Elixir stub in `lib/grafi/nif.ex` that raises
-   `:nif_not_loaded` (the `@on_load` hook handles the rest).
-4. Add a pure-Elixir implementation in the appropriate `lib/grafi/algo/`
-   module. Validate options with the helpers in `lib/grafi/args.ex` before dispatch, pick the
-   engine with `Grafi.NIF.engine/3`, and normalize the NIF result with
-   `Grafi.NIF.call/1` (or `call!/1` for functions without an error
-   return).
-5. Add a parity test to `test/grafi/nif_parity_test.exs` that runs both
-   engines via `engine:`, and tag NIF-only tests `@tag :nif`.
+1. Implement the function in `native/grafi_rs/src/` (dirty CPU scheduler
+   `#[rustler::nif(schedule = "DirtyCpu")]`) and add its stub to
+   `lib/grafi/nif/rust.ex`.
+2. Declare and implement the matching C++ function in `c_src/grafi_nif.{h,cpp}`
+   (wrapped in `run_nif`, registered with `ERL_NIF_DIRTY_JOB_CPU_BOUND`) and
+   add its stub to `lib/grafi/nif.ex`.
+3. Add a pure-Elixir implementation in the appropriate `lib/grafi/algo/`
+   module. Validate options with `lib/grafi/args.ex` before dispatch, pick
+   the engine with `Grafi.NIF.engine/3`, and normalize the NIF result with
+   `Grafi.NIF.call/1` (or `call!/1` for functions without an error return).
+4. Add a parity test to `test/grafi/nif_parity_test.exs` comparing every
+   loaded native engine against Elixir (including the undirected multigraph
+   with self-loops fixture), and tag NIF-only tests `@tag :nif`.
 
 ### Pure-Elixir fallback policy
 
 Every NIF must have a pure-Elixir fallback **except**:
 
-- Louvain and Leiden community detection — too complex to reimplement
-  faithfully; they return `{:error, :nif_not_available}` if the NIF
-  is missing.
+- Louvain, Leiden, and fast label propagation (`label_propagation/2`) — they
+  return `{:error, :nif_not_available}` if no native engine is available
+  (`label_propagation_simple/2` is the separate pure-Elixir alternative).
 
 For everything else, the Elixir path is the spec; the NIF is an
 optimization for large graphs (default threshold: 500 vertices,

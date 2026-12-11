@@ -1,12 +1,29 @@
 Grafi
 Copyright the Grafi contributors
 
-The Grafi source code (this package: lib/, c_src/, Makefile and the other
-files distributed on Hex) is licensed under the Apache License, Version 2.0.
-See LICENSE.
+The Grafi source code (this package: lib/, native/grafi_rs/, c_src/,
+Makefile and the other files distributed on Hex) is licensed under the
+Apache License, Version 2.0. See LICENSE.
 
 ------------------------------------------------------------------------
-igraph
+Rust NIF (precompiled, on by default)
+------------------------------------------------------------------------
+
+Grafi's default native engine (`Grafi.NIF.Rust`, built from
+`native/grafi_rs/`) implements its algorithms directly in Rust under the
+Apache License, Version 2.0. Precompiled artefacts
+(`libgrafi_rs-v*-nif-2.17-*.so.tar.gz` on the GitHub releases page) are
+downloaded and verified against `checksum-Elixir.Grafi.NIF.Rust.exs` at
+compile time unless opted out with `config :grafi, rust_nif: false`.
+
+The precompiled Rust artefacts statically link Rustler and its transitive
+Rust dependencies, all under permissive licences (MIT, Apache-2.0, ISC,
+Unicode-3.0). The full list of linked crates and their licence notices is
+shipped in LICENSES/RUST-THIRD-PARTY.md and attached to each GitHub
+release. No GPL code is linked into or packed with the Rust NIF.
+
+------------------------------------------------------------------------
+igraph (optional)
 ------------------------------------------------------------------------
 
 Grafi's optional native extension (the NIF in c_src/) is a bridge to the
@@ -15,13 +32,14 @@ Public License, version 2 or later (GPL-2.0-or-later). igraph is not included
 in the Grafi source package.
 
 * Building from source: when igraph >= 1.0 is installed, the NIF is compiled
-  and dynamically linked against it on your machine. Without igraph, no NIF is
-  built and Grafi runs in pure Elixir.
+  and dynamically linked against it on your machine. Without igraph, no
+  igraph NIF is built (Grafi uses the Rust NIF or pure Elixir).
 
 * Precompiled NIF artefacts (grafi-nif-*.tar.gz on the GitHub releases page)
   are downloaded only when an application opts in with
-  `config :grafi, precompiled_nif: true`; by default Grafi builds from source
-  or runs in pure Elixir, and ships no GPL code. The artefacts statically link
+  `config :grafi, precompiled_nif: true`; by default Grafi uses the
+  precompiled Rust NIF (and for igraph builds from source or skips it),
+  shipping no GPL code. The artefacts statically link
   igraph 1.0.1. Each artefact combines Apache-2.0 code (Grafi's NIF, the fine
   headers) with GPL code (igraph). Because the Apache License 2.0 is
   compatible with GPL version 3 but not version 2, each artefact is

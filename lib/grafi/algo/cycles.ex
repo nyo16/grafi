@@ -63,13 +63,14 @@ defmodule Grafi.Algo.Cycles do
   Returns all strongly connected components.
 
   The output is canonical: each component's vertices are sorted by term
-  order, and components are ordered by their smallest vertex. Both engines
+  order, and components are ordered by their smallest vertex. All engines
   return exactly this list.
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`. The Elixir
-      engine uses Tarjan's algorithm. Raises `Grafi.NIFError` if the NIF
-      fails or `engine: :nif` is unavailable.
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`. The Elixir
+      engine uses Tarjan's algorithm. Raises `Grafi.NIFError` if a native NIF
+      fails or a requested native engine (`:nif`, `:rust`, `:igraph`) is
+      unavailable.
   """
   @spec strongly_connected_components(Graph.t(), keyword()) :: [[any()]]
   def strongly_connected_components(%Graph{} = g, opts \\ []) do
@@ -77,18 +78,19 @@ defmodule Grafi.Algo.Cycles do
     Args.engine!(opts)
 
     case NIF.engine(g, opts) do
-      :nif -> scc_nif(g)
+      {:native, nif} -> scc_native(nif, g)
       :elixir -> g |> tarjan_sccs() |> Enum.map(&Enum.sort/1) |> Enum.sort_by(&hd/1)
       {:error, reason} -> raise Grafi.NIFError, reason: reason
     end
   end
 
-  # igraph reports a component id per vertex index. Indices follow term order,
-  # so collecting members in index order yields sorted components, already
-  # ordered by their smallest vertex: the canonical form in O(V), no sort.
-  defp scc_nif(g) do
+  # A native engine reports a component id per vertex index. Indices follow
+  # term order, so collecting members in index order yields sorted components,
+  # already ordered by their smallest vertex: the canonical form in O(V), no
+  # sort.
+  defp scc_native(nif, g) do
     {_idx, csr} = Graph.to_csr(g)
-    {membership, _n_components} = NIF.call!(NIF.nif_scc(csr))
+    {membership, _n_components} = NIF.call!(nif.nif_scc(csr))
 
     {members, order} =
       membership

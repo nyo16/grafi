@@ -1,0 +1,36 @@
+# cargo-deny policy for what is linked into the NIF. Run by CI's `rust` job:
+# `cargo deny check` in this directory.
+
+[graph]
+# The targets artefacts are built for (release.yml).
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+]
+# The dev-dependencies (petgraph, rustworkx-core) are test oracles: never
+# linked into the library, never shipped.
+exclude-dev = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Permissive only: the Rust NIF exists so that a default install carries no
+# copyleft code. LICENSES/ and NOTICE list what is linked; keep them in step
+# with this list.
+allow = ["MIT", "Apache-2.0", "ISC", "Unicode-3.0"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -4,22 +4,24 @@ defmodule Grafi.Algo.Community do
 
   ## Function map
 
-    * `louvain/2`               — **requires NIF** (igraph)
-    * `leiden/2`                — **requires NIF** (igraph)
-    * `label_propagation/2`     — **requires NIF** (igraph)
+    * `louvain/2`               — **native engine** (Rust or igraph)
+    * `leiden/2`                — **native engine** (Rust or igraph)
+    * `label_propagation/2`     — **native engine** (Rust or igraph)
     * `label_propagation_simple/2` — **pure Elixir**, always available; less
-      accurate but useful for small graphs or when the NIF is not installed.
+      accurate but useful for small graphs or when no native engine is loaded.
 
-  NIF-backed functions accept `engine: :auto | :nif | :elixir` (see
+  NIF-backed functions accept `engine: :auto | :nif | :rust | :igraph | :elixir` (see
   `Grafi.NIF`) and return `{:ok, result}` on success, or `{:error, reason}`:
 
-    * `:nif_not_available` — the NIF is not loaded or disabled, or
-      `engine: :elixir` was requested (there is no Elixir implementation)
+    * `:nif_not_available` — no native engine is loaded or NIF dispatch is
+      disabled, or `engine: :elixir` was requested (there is no Elixir
+      implementation)
     * `:directed_unsupported` — Louvain and Leiden need an undirected graph
     * `:negative_weight` — an edge weight is negative
     * `{:igraph, message}` — an unexpected igraph failure
 
-  The pure-Elixir fallback returns the result map directly.
+  The Rust engine is deterministic (fixed seed) and ships precompiled by
+  default; the pure-Elixir fallback returns the result map directly.
   """
 
   alias Grafi.Algo.Neighborhood
@@ -41,13 +43,13 @@ defmodule Grafi.Algo.Community do
   Fast, widely used. Undirected graphs only.
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
   """
   @spec louvain(Graph.t(), keyword()) :: {:ok, community_result()} | error()
   def louvain(%Graph{} = g, opts \\ []) do
     opts = Keyword.validate!(opts, engine: :auto)
     Args.engine!(opts)
-    run(g, opts, &NIF.nif_louvain/1)
+    run(g, opts, & &1.nif_louvain(&2))
   end
 
   @doc """
@@ -60,7 +62,7 @@ defmodule Grafi.Algo.Community do
       function as Louvain.
     - `:resolution` — positive resolution parameter (default `1.0`; integers
       are accepted). Higher values produce more, smaller communities.
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
 
   The returned `:modularity` is the partition's modularity at resolution 1,
   whatever the objective, so it is comparable to `louvain/2`'s.
@@ -84,28 +86,28 @@ defmodule Grafi.Algo.Community do
                 "expected :objective to be :modularity or :cpm, got: #{inspect(other)}"
       end
 
-    run(g, opts, &NIF.nif_leiden(&1, resolution, objective))
+    run(g, opts, & &1.nif_leiden(&2, resolution, objective))
   end
 
   @doc """
-  Label propagation — near-linear time, non-deterministic.
-  Very fast on large graphs.
+  Label propagation — near-linear time. Very fast on large graphs; deterministic
+  on the Rust engine, non-deterministic on igraph.
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
   """
   @spec label_propagation(Graph.t(), keyword()) :: {:ok, community_result()} | error()
   def label_propagation(%Graph{} = g, opts \\ []) do
     opts = Keyword.validate!(opts, engine: :auto)
     Args.engine!(opts)
-    run(g, opts, &NIF.nif_label_propagation/1)
+    run(g, opts, & &1.nif_label_propagation(&2))
   end
 
   # ── Pure Elixir: simple label propagation fallback ────────────────────
 
   @doc """
   Simple label propagation in pure Elixir. Less accurate than the
-  igraph version but works without the NIF.
+  native version but works without a NIF.
 
   Every vertex starts in its own community. Each sweep visits the
   vertices in random order and moves each one to the label most common
@@ -159,12 +161,12 @@ defmodule Grafi.Algo.Community do
 
   # ── Internal ──────────────────────────────────────────────────────────
 
-  # Community detection has no Elixir engine, so `:auto` uses the NIF at any
+  # Community detection has no Elixir engine, so `:auto` goes native at any
   # graph size and `:elixir` reports :nif_not_available.
-  defp run(g, opts, nif_fun) do
-    with :nif <- NIF.engine(g, opts, prefer: :nif),
+  defp run(g, opts, native_fun) do
+    with {:native, nif} <- NIF.engine(g, opts, prefer: :nif),
          {_idx, csr} = Graph.to_csr(g),
-         {membership, modularity, n} <- NIF.call(nif_fun.(csr)) do
+         {membership, modularity, n} <- NIF.call(native_fun.(nif, csr)) do
       {:ok, build_result(csr, membership, modularity, n)}
     else
       :elixir -> {:error, :nif_not_available}

@@ -1,11 +1,12 @@
 defmodule Grafi.EngineErrorsTest do
-  # The error policy shared by both engines (see Grafi.NIF): invalid options
+  # The error policy shared by every engine (see Grafi.NIF): invalid options
   # raise ArgumentError before dispatch, data errors return the same error on
-  # either engine, and igraph failures never take the VM down.
+  # any engine, and igraph failures never take the VM down.
   use ExUnit.Case, async: true
 
   alias Grafi.Algo.{Centrality, Community, Cycles, Isomorphism, ShortestPath}
   alias Grafi.{DAG, Generators, Graph, NIF}
+  alias Grafi.Test.Engines
 
   @engines [:nif, :elixir]
 
@@ -22,7 +23,7 @@ defmodule Grafi.EngineErrorsTest do
 
   # A non-isomorphic pair whose search takes seconds on the given engine;
   # see the "VF2 timeout" tests.
-  defp hard_isomorphism_pair(:nif) do
+  defp hard_isomorphism_pair(:igraph) do
     {Generators.random_regular(200, 3, seed: 1, type: :undirected),
      Generators.random_regular(200, 3, seed: 2, type: :undirected)}
   end
@@ -30,6 +31,11 @@ defmodule Grafi.EngineErrorsTest do
   defp hard_isomorphism_pair(:elixir) do
     {srg_union([:shrikhande, :shrikhande, :shrikhande]),
      srg_union([:shrikhande, :shrikhande, :rook])}
+  end
+
+  defp hard_isomorphism_pair(:rust) do
+    {srg_union([:shrikhande, :shrikhande, :shrikhande, :shrikhande]),
+     srg_union([:shrikhande, :shrikhande, :shrikhande, :rook])}
   end
 
   # Disjoint copies of the Shrikhande graph and the 4x4 rook's graph, both
@@ -53,7 +59,7 @@ defmodule Grafi.EngineErrorsTest do
 
   defp srg_adjacent?(:rook, _diff, same_row, same_col), do: same_row != same_col
 
-  describe "invalid options raise ArgumentError on both engines" do
+  describe "invalid options raise ArgumentError on native and Elixir engines" do
     for engine <- @engines do
       @engine engine
 
@@ -72,6 +78,12 @@ defmodule Grafi.EngineErrorsTest do
       test "leiden resolution: 0.0 (#{engine})" do
         assert_raise ArgumentError, ~r/:resolution/, fn ->
           Community.leiden(two_k4s(), resolution: 0.0, engine: @engine)
+        end
+      end
+
+      test "leiden overflowing integer resolution (#{engine})" do
+        assert_raise ArgumentError, ~r/:resolution/, fn ->
+          Community.leiden(two_k4s(), resolution: 10 ** 400, engine: @engine)
         end
       end
 
@@ -172,19 +184,22 @@ defmodule Grafi.EngineErrorsTest do
       assert Community.label_propagation(g) == {:error, :negative_weight}
     end
 
-    # The C++ guards also protect callers of the raw NIF functions; igraph
+    # The native guards also protect callers of the raw NIF functions; igraph
     # itself silently accepts negative PageRank and Leiden weights.
-    @tag :nif
-    test "raw NIF calls reject negative weights" do
-      {_, csr} = Graph.to_csr(negative_graph(:directed))
+    for {nif, tag} <- Engines.raw() do
+      @nif nif
+      @tag tag
+      test "raw NIF calls reject negative weights (#{inspect(nif)})" do
+        {_, csr} = Graph.to_csr(negative_graph(:directed))
 
-      assert NIF.nif_pagerank(csr, 0.85, 100) == {:error, :negative_weight}
-      assert NIF.nif_closeness(csr) == {:error, :non_positive_weight}
-      assert NIF.nif_betweenness(csr, true, true) == {:error, :non_positive_weight}
-      assert NIF.nif_dijkstra(csr, 0, 2) == {:error, :negative_weight}
+        assert @nif.nif_pagerank(csr, 0.85, 100) == {:error, :negative_weight}
+        assert @nif.nif_closeness(csr) == {:error, :non_positive_weight}
+        assert @nif.nif_betweenness(csr, true, true) == {:error, :non_positive_weight}
+        assert @nif.nif_dijkstra(csr, 0, 2) == {:error, :negative_weight}
 
-      {_, undirected_csr} = Graph.to_csr(negative_graph(:undirected))
-      assert NIF.nif_leiden(undirected_csr, 1.0, :modularity) == {:error, :negative_weight}
+        {_, undirected_csr} = Graph.to_csr(negative_graph(:undirected))
+        assert @nif.nif_leiden(undirected_csr, 1.0, :modularity) == {:error, :negative_weight}
+      end
     end
   end
 
@@ -208,7 +223,7 @@ defmodule Grafi.EngineErrorsTest do
     end
 
     @tag :nif
-    test "unweighted betweenness, PageRank and Dijkstra accept a zero weight on both engines" do
+    test "unweighted betweenness, PageRank and Dijkstra accept a zero weight on native and Elixir engines" do
       g = zero_graph()
 
       for engine <- @engines do
@@ -219,14 +234,41 @@ defmodule Grafi.EngineErrorsTest do
       end
     end
 
-    @tag :nif
-    test "raw NIF calls reject a zero weight only where it is undefined" do
-      {_, csr} = Graph.to_csr(zero_graph())
+    for {nif, tag} <- Engines.raw() do
+      @nif nif
+      @tag tag
+      test "raw NIF calls reject a zero weight only where it is undefined (#{inspect(nif)})" do
+        {_, csr} = Graph.to_csr(zero_graph())
 
-      assert NIF.nif_closeness(csr) == {:error, :non_positive_weight}
-      assert NIF.nif_betweenness(csr, true, true) == {:error, :non_positive_weight}
-      assert NIF.nif_betweenness(csr, false, true) == [0.0, 0.5, 0.0]
-      assert NIF.nif_dijkstra(csr, 0, 2) == {:ok, [0, 1, 2], 2.0}
+        assert @nif.nif_closeness(csr) == {:error, :non_positive_weight}
+        assert @nif.nif_betweenness(csr, true, true) == {:error, :non_positive_weight}
+        assert @nif.nif_betweenness(csr, false, true) == [0.0, 0.5, 0.0]
+        assert @nif.nif_dijkstra(csr, 0, 2) == {:ok, [0, 1, 2], 2.0}
+      end
+    end
+
+    @tag :nif
+    test "pagerank accepts huge max_iter on native engines without i32 overflow" do
+      ranks = Centrality.pagerank(two_k4s(), max_iter: 10 ** 12, engine: :nif)
+      assert abs(Enum.sum(Map.values(ranks)) - 1.0) < 1.0e-9
+    end
+
+    for {nif, tag} <- Engines.raw() do
+      @nif nif
+      @tag tag
+      test "raw nif_is_acyclic/1 handles DAGs (with 1 and 1.0), cycles, and undirected graphs (#{inspect(nif)})" do
+        dag = Graph.new(type: :directed) |> Graph.add_edges([{1, 1.0}, {1.0, :z}])
+        {_, dag_csr} = Graph.to_csr(dag)
+        assert @nif.nif_is_acyclic(dag_csr) == true
+
+        cyc = Graph.new(type: :directed) |> Graph.add_edges([{:a, :b}, {:b, :a}])
+        {_, cyc_csr} = Graph.to_csr(cyc)
+        assert @nif.nif_is_acyclic(cyc_csr) == false
+
+        undir = Graph.new(type: :undirected) |> Graph.add_edge(:a, :b)
+        {_, undir_csr} = Graph.to_csr(undir)
+        assert @nif.nif_is_acyclic(undir_csr) == false
+      end
     end
   end
 
@@ -247,10 +289,12 @@ defmodule Grafi.EngineErrorsTest do
   end
 
   describe "VF2 timeout" do
-    # A dense host and a K14 pattern take seconds to refute exhaustively.
+    # A dense host and a K14 pattern take seconds to refute exhaustively on
+    # every engine (ER(55, 0.65) has max clique ~10, so K14 has millions of
+    # partial embeddings).
     setup do
       %{
-        host: Generators.erdos_renyi(40, 0.5, seed: 42, type: :undirected),
+        host: Generators.erdos_renyi(55, 0.65, seed: 42, type: :undirected),
         pattern: Generators.complete(14, type: :undirected)
       }
     end
@@ -262,53 +306,76 @@ defmodule Grafi.EngineErrorsTest do
       test "times out on every function (#{engine})", %{host: host, pattern: pattern} do
         opts = [timeout: 20, engine: @engine]
 
-        assert_raise Grafi.TimeoutError, ~r/20 ms/, fn ->
-          Isomorphism.subgraph_isomorphic?(host, pattern, opts)
-        end
+        task =
+          Task.async(fn ->
+            {try do
+               Isomorphism.subgraph_isomorphic?(host, pattern, opts)
+             rescue
+               e in Grafi.TimeoutError -> {:raised, e}
+             end, Isomorphism.subgraph_isomorphism(host, pattern, opts),
+             Isomorphism.count_subgraph_isomorphisms(host, pattern, opts)}
+          end)
 
-        assert Isomorphism.subgraph_isomorphism(host, pattern, opts) == {:error, :timeout}
-        assert Isomorphism.count_subgraph_isomorphisms(host, pattern, opts) == {:error, :timeout}
+        assert {:ok, {{:raised, %Grafi.TimeoutError{}}, {:error, :timeout}, {:error, :timeout}}} =
+                 Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill)
       end
+    end
 
-      # NIF: two random 3-regular graphs share vertex count, edge count and
-      # degree sequence, so no invariant short-circuits the search. VF2
-      # refutation time on such pairs is heavy-tailed: in a 2026-11 probe
-      # (igraph 1.0.1, OTP 28) seeds 1/2 ran for more than 3 s on both
-      # engines, while n = 80 was refuted by igraph in 1 ms. If an igraph,
-      # OTP or generator change makes this instance easy, try a larger n or
-      # other seeds.
-      #
-      # Elixir: colour refinement refutes such pairs at once, so it gets
-      # three Shrikhande graphs against two plus the 4x4 rook's graph. Both
-      # are srg(16, 6, 2, 2), which refinement cannot tell apart, and the
-      # search retries every embedding of the earlier components before it
-      # gives up (more than 20 s in a 2026-11 probe; one Shrikhande graph
-      # against the rook's graph takes about 0.3 s).
-      if engine == :nif, do: @tag(:nif)
+    # igraph: two random 3-regular graphs share vertex count, edge count and
+    # degree sequence, so no invariant short-circuits the search. VF2
+    # refutation time on such pairs is heavy-tailed: in a 2026-11 probe
+    # (igraph 1.0.1, OTP 28) seeds 1/2 ran for more than 3 s on both
+    # engines, while n = 80 was refuted by igraph in 1 ms. If an igraph,
+    # OTP or generator change makes this instance easy, try a larger n or
+    # other seeds.
+    #
+    # Elixir: colour refinement refutes such pairs at once, so it gets
+    # three Shrikhande graphs against two plus the 4x4 rook's graph. Both
+    # are srg(16, 6, 2, 2), which refinement cannot tell apart, and the
+    # search retries every embedding of the earlier components before it
+    # gives up (more than 20 s in a 2026-11 probe; one Shrikhande graph
+    # against the rook's graph takes about 0.3 s).
+    for {engine, tag} <- [rust: :rust_nif, igraph: :igraph_nif, elixir: nil] do
+      @engine engine
+      if tag, do: @tag(tag)
 
       test "isomorphic?/3 and isomorphism/3 time out (#{engine})" do
         {a, b} = hard_isomorphism_pair(@engine)
         opts = [timeout: 20, engine: @engine]
 
-        assert_raise Grafi.TimeoutError, ~r/20 ms/, fn -> Isomorphism.isomorphic?(a, b, opts) end
-        assert Isomorphism.isomorphism(a, b, opts) == {:error, :timeout}
+        task =
+          Task.async(fn ->
+            {Isomorphism.isomorphism(a, b, opts),
+             try do
+               Isomorphism.isomorphic?(a, b, opts)
+             rescue
+               e in Grafi.TimeoutError -> {:raised, e}
+             end}
+          end)
+
+        assert {:ok, {{:error, :timeout}, {:raised, %Grafi.TimeoutError{}}}} =
+                 Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill)
       end
     end
 
-    # Raw-NIF backstop: a timeout too large for steady_clock means no deadline
-    # instead of an overflowed (already passed) one. 0xFFFFFFFF ms is the
-    # largest value that still sets a deadline. The deadline is only checked
-    # every 1024 compat callbacks, and mapping each vertex costs at least
+    # Raw-NIF backstop: a timeout too large for a steady-clock deadline means
+    # no deadline instead of an overflowed (already passed) one. 0xFFFFFFFF ms
+    # is the largest value that still sets a deadline. The deadline is only
+    # checked every 1024 search steps, and mapping each vertex costs at least
     # one, so more than 1024 vertices is the deterministic stand-in for
     # "the check actually runs" (no wall-clock assertion).
-    @tag :nif
-    test "raw VF2 NIF honours the largest deadline and treats anything above it as none" do
-      g = Generators.erdos_renyi(1500, 4 / 1500, seed: 1, type: :undirected)
-      assert Graph.num_vertices(g) > 1024
-      {_, csr} = Graph.to_csr(g)
+    for {nif, tag} <- Engines.raw() do
+      @nif nif
+      @tag tag
+      test "raw VF2 NIF honours the largest deadline and treats anything above it as none " <>
+             "(#{inspect(nif)})" do
+        g = Generators.erdos_renyi(1500, 4 / 1500, seed: 1, type: :undirected)
+        assert Graph.num_vertices(g) > 1024
+        {_, csr} = Graph.to_csr(g)
 
-      for t <- [0xFFFF_FFFF, 0x1_0000_0000, 2 ** 63 - 1] do
-        assert NIF.nif_isomorphic_vf2(csr, csr, t) == {:ok, true}
+        for t <- [0xFFFF_FFFF, 0x1_0000_0000, 2 ** 63 - 1] do
+          assert @nif.nif_isomorphic_vf2(csr, csr, t) == {:ok, true}
+        end
       end
     end
   end
@@ -327,83 +394,107 @@ defmodule Grafi.EngineErrorsTest do
     assert_raise Grafi.NIFError, ~r/\{:igraph, "boom"\}/, fn -> NIF.call!(result) end
   end
 
-  # Run only without the NIF (GRAFI_NIF_ENABLED=false or igraph missing).
-  describe "engine: :nif without the NIF" do
+  # Run only without a native engine (GRAFI_NIF_ENABLED=false, or neither
+  # library built).
+  describe "a native engine is requested and none is available" do
     @describetag :no_nif
 
-    test "functions without an error return raise Grafi.NIFError" do
-      g = two_k4s()
+    for engine <- [:nif, :rust, :igraph] do
+      @engine engine
 
-      assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
-        Centrality.pagerank(g, engine: :nif)
+      test "functions without an error return raise Grafi.NIFError (#{engine})" do
+        g = two_k4s()
+
+        assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
+          Centrality.pagerank(g, engine: @engine)
+        end
+
+        assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
+          Cycles.strongly_connected_components(g, engine: @engine)
+        end
+
+        assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
+          Isomorphism.isomorphic?(g, g, engine: @engine)
+        end
+
+        assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
+          Isomorphism.subgraph_isomorphic?(g, g, engine: @engine)
+        end
       end
 
-      assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
-        Cycles.strongly_connected_components(g, engine: :nif)
+      test "functions with an error return report {:error, :nif_not_available} (#{engine})" do
+        g = two_k4s()
+        dag = DAG.from_graph!(Graph.new() |> Graph.add_edges([{:a, :b}, {:b, :c}]))
+
+        assert ShortestPath.dijkstra(g, 0, 1, engine: @engine) == {:error, :nif_not_available}
+        assert Isomorphism.isomorphism(g, g, engine: @engine) == {:error, :nif_not_available}
+        assert DAG.topological_sort(dag, engine: @engine) == {:error, :nif_not_available}
+        assert Community.louvain(g, engine: @engine) == {:error, :nif_not_available}
       end
-
-      assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
-        Isomorphism.isomorphic?(g, g, engine: :nif)
-      end
-
-      assert_raise Grafi.NIFError, ~r/nif_not_available/, fn ->
-        Isomorphism.subgraph_isomorphic?(g, g, engine: :nif)
-      end
-    end
-
-    test "functions with an error return report {:error, :nif_not_available}" do
-      g = two_k4s()
-      dag = DAG.from_graph!(Graph.new() |> Graph.add_edges([{:a, :b}, {:b, :c}]))
-
-      assert ShortestPath.dijkstra(g, 0, 1, engine: :nif) == {:error, :nif_not_available}
-      assert Isomorphism.isomorphism(g, g, engine: :nif) == {:error, :nif_not_available}
-      assert DAG.topological_sort(dag, engine: :nif) == {:error, :nif_not_available}
     end
   end
 
-  # The C++ structural validator, reached through the raw NIF so the Elixir
-  # side cannot pre-empt it. The base map is a valid directed edge 0 -> 1.
-  describe "CSR validator (raw NIF)" do
-    @describetag :nif
+  # Each engine's structural validator, reached through the raw NIF so the
+  # Elixir side cannot pre-empt it. The base map is a valid directed edge
+  # 0 -> 1.
+  defp i64(list), do: for(x <- list, into: <<>>, do: <<x::signed-native-64>>)
 
-    defp i64(list), do: for(x <- list, into: <<>>, do: <<x::signed-native-64>>)
+  defp raw_csr(overrides) do
+    Map.merge(
+      %{
+        row_offsets: i64([0, 1, 1]),
+        col_indices: i64([1]),
+        weights: <<1.0::float-native-64>>,
+        n_vertices: 2,
+        directed: true
+      },
+      Map.new(overrides)
+    )
+  end
 
-    defp raw_csr(overrides) do
-      Map.merge(
-        %{
-          row_offsets: i64([0, 1, 1]),
-          col_indices: i64([1]),
-          weights: <<1.0::float-native-64>>,
-          n_vertices: 2,
-          directed: true
-        },
-        Map.new(overrides)
-      )
-    end
+  for {nif, tag} <- Engines.raw() do
+    describe "CSR validator (raw #{inspect(nif)})" do
+      @describetag tag
+      @nif nif
 
-    test "the base map is valid: two singleton components" do
-      assert NIF.nif_scc(raw_csr([])) == {[0, 1], 2}
-    end
+      test "the base map is valid: two singleton components" do
+        assert @nif.nif_scc(raw_csr([])) == {[0, 1], 2}
+      end
 
-    test "a row_offsets that is not a whole number of int64s is a badarg" do
-      assert NIF.nif_scc(raw_csr(row_offsets: <<0::56>>)) == {:error, :badarg_row_offsets}
-      assert NIF.nif_scc(raw_csr(row_offsets: [0, 1, 1])) == {:error, :badarg_row_offsets}
-    end
+      test "a term that is not a map, or lacks a field, names the problem in contract order" do
+        assert @nif.nif_scc([]) == {:error, :badarg_not_a_map}
+        assert @nif.nif_scc(Map.delete(raw_csr([]), :weights)) == {:error, :missing_weights}
+        assert @nif.nif_scc(raw_csr(n_vertices: 2.0)) == {:error, :badarg_n_vertices}
+        assert @nif.nif_scc(raw_csr(directed: 1)) == {:error, :badarg_directed}
 
-    test "structurally inconsistent maps are :invalid_csr" do
-      nan = <<0x7FF8000000000001::unsigned-native-64>>
+        assert @nif.nif_scc(Map.delete(raw_csr(n_vertices: :bad), :directed)) ==
+                 {:error, :badarg_n_vertices}
+      end
 
-      for overrides <- [
-            [n_vertices: 3],
-            [row_offsets: i64([1, 1, 1])],
-            [row_offsets: i64([0, 2, 1])],
-            [col_indices: i64([5])],
-            [weights: nan],
-            [n_vertices: 2 ** 62, row_offsets: i64([0]), col_indices: <<>>, weights: <<>>],
-            [row_offsets: i64([0, 1, 2])],
-            [weights: <<>>]
-          ] do
-        assert NIF.nif_scc(raw_csr(overrides)) == {:error, :invalid_csr}, inspect(overrides)
+      test "an array that is not a whole number of 8-byte elements is a badarg" do
+        assert @nif.nif_scc(raw_csr(row_offsets: <<0::56>>)) == {:error, :badarg_row_offsets}
+        assert @nif.nif_scc(raw_csr(row_offsets: [0, 1, 1])) == {:error, :badarg_row_offsets}
+        assert @nif.nif_scc(raw_csr(col_indices: <<0::72>>)) == {:error, :badarg_col_indices}
+        assert @nif.nif_scc(raw_csr(weights: <<0::8>>)) == {:error, :badarg_weights}
+      end
+
+      test "structurally inconsistent maps are :invalid_csr" do
+        nan = <<0x7FF8000000000001::unsigned-native-64>>
+
+        for overrides <- [
+              [n_vertices: 3],
+              [n_vertices: -1],
+              [row_offsets: i64([1, 1, 1])],
+              [row_offsets: i64([0, 2, 1])],
+              [col_indices: i64([5])],
+              [col_indices: i64([-1])],
+              [weights: nan],
+              [n_vertices: 2 ** 62, row_offsets: i64([0]), col_indices: <<>>, weights: <<>>],
+              [row_offsets: i64([0, 1, 2])],
+              [weights: <<>>]
+            ] do
+          assert @nif.nif_scc(raw_csr(overrides)) == {:error, :invalid_csr}, inspect(overrides)
+        end
       end
     end
   end

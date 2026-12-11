@@ -12,6 +12,7 @@ defmodule Grafi.MixProject do
       app: :grafi,
       version: @version,
       elixir: "~> 1.18",
+      source_url: @source_url,
       start_permanent: Mix.env() == :prod,
       compilers: [:elixir_make] ++ Mix.compilers(),
       deps: deps(),
@@ -20,12 +21,12 @@ defmodule Grafi.MixProject do
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
         flags: [:unmatched_returns, :error_handling]
       ],
-      # Floor for the merged three-engine-mode coverage in CI (92.7% when
-      # set): rounded down to a multiple of 5. Inspect impls and the test
+      # Floor for the merged coverage of CI's five engine modes (92.7% when
+      # set, with three modes): rounded down to a multiple of 5. Inspect impls and the test
       # generators are not measured; the NIF stub bodies are.
       test_coverage: [
         summary: [threshold: 90],
-        ignore_modules: [~r/^Inspect\./, Grafi.Test.Generators]
+        ignore_modules: [~r/^Inspect\./, Grafi.Test.Generators, Grafi.Test.Engines]
       ],
       # The precompiled NIF statically links igraph and is GPL-3.0-or-later,
       # so a consumer downloads it only after opting in, in their
@@ -51,8 +52,9 @@ defmodule Grafi.MixProject do
       make_env: fn -> %{"FINE_INCLUDE_DIR" => Fine.include_dir()} end,
       cc_precompiler: cc_precompiler(),
       description:
-        "High-performance graph library for Elixir — γραφή. Apache-2.0; the optional " <>
-          "precompiled NIF (opt-in) statically links igraph and is GPL-3.0-or-later (see NOTICE).",
+        "High-performance graph library for Elixir — γραφή. Apache-2.0 with a " <>
+          "precompiled Rust NIF on by default; the optional igraph NIF (opt-in) " <>
+          "is GPL-3.0-or-later (see NOTICE).",
       package: package(),
       docs: docs(),
       aliases: aliases()
@@ -72,8 +74,14 @@ defmodule Grafi.MixProject do
     [
       extra_applications: [:logger],
       # Defaults duplicated as module attributes in Grafi.NIF (nif_threshold,
-      # nif_enabled) and Grafi.Algo.Isomorphism (vf2_timeout); keep in sync.
-      env: [nif_threshold: 500, nif_enabled: true, vf2_timeout: :infinity]
+      # nif_enabled, native_preference) and Grafi.Algo.Isomorphism
+      # (vf2_timeout); keep in sync.
+      env: [
+        nif_threshold: 500,
+        nif_enabled: true,
+        native_preference: [:rust, :igraph],
+        vf2_timeout: :infinity
+      ]
     ]
   end
 
@@ -87,6 +95,13 @@ defmodule Grafi.MixProject do
       {:elixir_make, "~> 0.10", runtime: false},
       # Not optional: consumers need it to fetch artefacts or build from source.
       {:cc_precompiler, "~> 0.1.11", runtime: false},
+      # Rust NIF (Grafi.NIF.Rust): fetches the precompiled artefact at compile
+      # time. Pinned to 0.10.x because the loader calls the `@doc false`
+      # `RustlerPrecompiled.__using__/2`; see the module for why.
+      {:rustler_precompiled, "~> 0.10.1", runtime: false},
+      # Only for building the Rust NIF from source (a `-dev` version or
+      # GRAFI_RUST_BUILD=1); consumers of a release never need it.
+      {:rustler, "~> 0.38", optional: true, runtime: false},
       # Optional: Livebook renders a Grafi.Graph as Mermaid when present.
       {:kino, "~> 0.14", optional: true},
 
@@ -130,7 +145,10 @@ defmodule Grafi.MixProject do
       name: "grafi",
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib c_src Makefile checksum.exs .formatter.exs mix.exs README.md LICENSE NOTICE
+      # `native/grafi_rs/target` (cargo's build directory) must never ship.
+      files: ~w(lib c_src Makefile checksum.exs checksum-Elixir.Grafi.NIF.Rust.exs
+           native/grafi_rs/src native/grafi_rs/Cargo.toml native/grafi_rs/Cargo.lock
+           native/grafi_rs/.cargo .formatter.exs mix.exs README.md LICENSE NOTICE
            LICENSES CHANGELOG.md)
     ]
   end
@@ -140,7 +158,14 @@ defmodule Grafi.MixProject do
       main: "Grafi",
       source_url: @source_url,
       source_ref: "v#{@version}",
-      extras: ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE"],
+      extras: [
+        "README.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "LICENSE",
+        "NOTICE",
+        "LICENSES/RUST-THIRD-PARTY.md"
+      ],
       # Every public module must land in a group; check the "Modules" sidebar
       # after `mix docs` when adding one.
       groups_for_modules: [
@@ -150,6 +175,7 @@ defmodule Grafi.MixProject do
         "Layout & Visualization": [Grafi.Layout, Grafi.Viz],
         "Native Engine & Errors": [
           Grafi.NIF,
+          Grafi.NIF.Rust,
           Grafi.NIFError,
           Grafi.TimeoutError,
           Grafi.CycleError,

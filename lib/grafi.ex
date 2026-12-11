@@ -2,7 +2,7 @@ defmodule Grafi do
   @moduledoc """
   # Grafi — γραφή
 
-  A high-performance graph library for Elixir with igraph NIF acceleration.
+  A high-performance graph library for Elixir with native NIF acceleration.
 
   Grafi provides an immutable, pipeable graph data structure with
   comprehensive algorithms for pathfinding, centrality, community
@@ -12,11 +12,14 @@ defmodule Grafi do
 
   - **Pure Elixir core** — `Grafi.Graph` and `Grafi.DAG` for construction,
     mutation, traversal, and small-graph algorithms.
-  - **igraph C++ NIFs** — via `fine`, heavy algorithms (PageRank,
-    betweenness, Louvain, Leiden) dispatch to the battle-tested igraph
-    C library on dirty CPU schedulers.
-  - **Graceful fallback** — if igraph is not installed, every algorithm
-    has a pure Elixir implementation (except community detection).
+  - **Rust NIF (`Grafi.NIF.Rust`)** — Grafi's own permissively licensed
+    implementations, precompiled and on by default, running on dirty CPU
+    schedulers.
+  - **Optional igraph C++ NIF (`Grafi.NIF`)** — via `fine`, bridges to the
+    igraph C library when installed or opted into (see `NOTICE`).
+  - **Graceful fallback** — without a native engine, every algorithm has a
+    pure Elixir implementation (except Louvain, Leiden, and fast label
+    propagation, which have `label_propagation_simple/2`).
 
   ## Conventions
 
@@ -35,11 +38,11 @@ defmodule Grafi do
   | Invalid options | `ArgumentError`, including unknown option keys (`Keyword.validate!/2`) |
   | Iteration knobs | `:max_iter` and `:tol` |
   | Directedness | `type: :directed \| :undirected`, default `:directed` (`Grafi.Graph.new/1`, `Grafi.Generators`, the edge-list and adjacency-list readers) |
-  | Engine | NIF-capable functions take `engine: :auto \| :nif \| :elixir` |
+  | Engine | NIF-capable functions take `engine: :auto \| :nif \| :rust \| :igraph \| :elixir` |
 
   NIF-only algorithms (`Grafi.Algo.Community.louvain/2`, `leiden/2`,
-  `label_propagation/2`) return `{:error, :nif_not_available}` without the
-  NIF; every other algorithm falls back to pure Elixir. Use
+  `label_propagation/2`) return `{:error, :nif_not_available}` without a
+  native engine; every other algorithm falls back to pure Elixir. Use
   `Grafi.nif_available?/0` to check up front, or
   `Grafi.Algo.Community.label_propagation_simple/2` for a pure-Elixir
   alternative.
@@ -108,9 +111,10 @@ defmodule Grafi do
   @typep scores :: %{vertex() => float()}
 
   @doc """
-  Returns `true` if the igraph NIF engine is loaded and available.
+  Returns `true` if at least one native NIF engine (Rust or igraph) is loaded
+  and enabled.
 
-  When `false`, NIF-only algorithms (e.g. `Grafi.Algo.Community.louvain/2`)
+  When `false`, native-only algorithms (e.g. `Grafi.Algo.Community.louvain/2`)
   return `{:error, :nif_not_available}`; algorithms with a pure-Elixir
   fallback are unaffected.
   """
@@ -239,25 +243,28 @@ defmodule Grafi do
 
   @spec yen(Graph.t(), vertex(), vertex(), pos_integer(), keyword()) ::
           {:ok, [{[vertex()], number()}]}
-          | {:error, :no_such_vertex | :no_path | :negative_weight}
+          | {:error, :no_such_vertex | :no_path | :negative_weight | :nif_not_available}
   defdelegate yen(g, source, target, k, opts \\ []), to: Grafi.Algo.KShortestPath
 
-  @spec floyd_warshall(Graph.t()) :: {:ok, APSP.dist_matrix()} | {:error, :negative_cycle}
-  defdelegate floyd_warshall(g), to: APSP
+  @spec floyd_warshall(Graph.t(), keyword()) ::
+          {:ok, APSP.dist_matrix()} | {:error, :negative_cycle | :nif_not_available}
+  defdelegate floyd_warshall(g, opts \\ []), to: APSP
 
-  @spec floyd_warshall_with_paths(Graph.t()) ::
-          {:ok, APSP.dist_matrix(), APSP.pred_matrix()} | {:error, :negative_cycle}
-  defdelegate floyd_warshall_with_paths(g), to: APSP
+  @spec floyd_warshall_with_paths(Graph.t(), keyword()) ::
+          {:ok, APSP.dist_matrix(), APSP.pred_matrix()}
+          | {:error, :negative_cycle | :nif_not_available}
+  defdelegate floyd_warshall_with_paths(g, opts \\ []), to: APSP
 
   @spec reconstruct_path(APSP.pred_matrix(), vertex(), vertex()) ::
           {:ok, [vertex()]} | {:error, :no_path | :no_such_vertex}
   defdelegate reconstruct_path(preds, from, to), to: APSP
 
-  @spec johnson(Graph.t()) :: {:ok, APSP.dist_matrix()} | {:error, :negative_cycle}
-  defdelegate johnson(g), to: APSP
+  @spec johnson(Graph.t(), keyword()) ::
+          {:ok, APSP.dist_matrix()} | {:error, :negative_cycle | :nif_not_available}
+  defdelegate johnson(g, opts \\ []), to: APSP
 
-  @spec transitive_closure(Graph.t()) :: %{vertex() => MapSet.t()}
-  defdelegate transitive_closure(g), to: APSP
+  @spec transitive_closure(Graph.t(), keyword()) :: %{vertex() => MapSet.t()}
+  defdelegate transitive_closure(g, opts \\ []), to: APSP
 
   # ── Spanning trees ────────────────────────────────────────────────────
 
@@ -393,15 +400,15 @@ defmodule Grafi do
 
   # ── Community detection ───────────────────────────────────────────────
 
-  @doc "Community detection via Louvain (requires NIF)."
+  @doc "Community detection via Louvain (uses a native engine)."
   @spec louvain(Graph.t(), keyword()) :: {:ok, Community.community_result()} | Community.error()
   defdelegate louvain(g, opts \\ []), to: Community
 
-  @doc "Community detection via Leiden (requires NIF)."
+  @doc "Community detection via Leiden (uses a native engine)."
   @spec leiden(Graph.t(), keyword()) :: {:ok, Community.community_result()} | Community.error()
   defdelegate leiden(g, opts \\ []), to: Community
 
-  @doc "Community detection via label propagation (requires NIF)."
+  @doc "Community detection via label propagation (uses a native engine)."
   @spec label_propagation(Graph.t(), keyword()) ::
           {:ok, Community.community_result()} | Community.error()
   defdelegate label_propagation(g, opts \\ []), to: Community
@@ -472,12 +479,12 @@ defmodule Grafi do
 
   @spec maximal_cliques(Graph.t(), keyword()) :: [MapSet.t()]
   defdelegate maximal_cliques(g, opts \\ []), to: Grafi.Algo.Cliques
-  @spec maximum_clique(Graph.t()) :: MapSet.t()
-  defdelegate maximum_clique(g), to: Grafi.Algo.Cliques
-  @spec clique_number(Graph.t()) :: non_neg_integer()
-  defdelegate clique_number(g), to: Grafi.Algo.Cliques
-  @spec count_cliques(Graph.t()) :: non_neg_integer()
-  defdelegate count_cliques(g), to: Grafi.Algo.Cliques
+  @spec maximum_clique(Graph.t(), keyword()) :: MapSet.t()
+  defdelegate maximum_clique(g, opts \\ []), to: Grafi.Algo.Cliques
+  @spec clique_number(Graph.t(), keyword()) :: non_neg_integer()
+  defdelegate clique_number(g, opts \\ []), to: Grafi.Algo.Cliques
+  @spec count_cliques(Graph.t(), keyword()) :: non_neg_integer()
+  defdelegate count_cliques(g, opts \\ []), to: Grafi.Algo.Cliques
 
   # ── Link prediction ───────────────────────────────────────────────────
 
@@ -503,7 +510,8 @@ defmodule Grafi do
   See `Grafi.Algo.MaxFlow.max_flow/4`.
   """
   @spec max_flow(Graph.t(), vertex(), vertex(), keyword()) ::
-          {:ok, MaxFlow.result()} | {:error, :no_such_vertex | :negative_capacity}
+          {:ok, MaxFlow.result()}
+          | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   defdelegate max_flow(g, source, sink, opts \\ []), to: MaxFlow
 
   @spec edmonds_karp(Graph.t(), vertex(), vertex(), keyword()) ::
@@ -511,7 +519,8 @@ defmodule Grafi do
   defdelegate edmonds_karp(g, source, sink, opts \\ []), to: MaxFlow
 
   @spec dinic(Graph.t(), vertex(), vertex(), keyword()) ::
-          {:ok, MaxFlow.result()} | {:error, :no_such_vertex | :negative_capacity}
+          {:ok, MaxFlow.result()}
+          | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   defdelegate dinic(g, source, sink, opts \\ []), to: MaxFlow
 
   @spec min_cut(Graph.t(), vertex(), vertex(), keyword()) ::
@@ -522,7 +531,7 @@ defmodule Grafi do
              sink_side: MapSet.t(),
              cut_edges: [{vertex(), vertex()}]
            }}
-          | {:error, :no_such_vertex | :negative_capacity}
+          | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   defdelegate min_cut(g, source, sink, opts \\ []), to: MaxFlow
 
   @spec hopcroft_karp(Graph.t(), [vertex()] | MapSet.t(), keyword()) ::
