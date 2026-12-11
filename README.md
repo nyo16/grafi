@@ -246,23 +246,33 @@ a 100k-vertex graph) never stall the BEAM's normal schedulers.
 
 ## Benchmarks
 
-Grafi includes a `mix bench` task (aliased to `run bench/run.exs`) that
-exercises the major algorithms across pure-Elixir, NIF, and `:digraph`
-backends. Sample numbers on Apple M1 / Linux x86 are below — your
-results will vary with graph topology, edge count, and hardware.
+`mix bench engines` times every algorithm that has both engines, with
+Benchee, on seeded random directed graphs (average out-degree 5, random
+weights). NIF times include converting the graph to CSR and mapping the
+result back. Medians on an Apple M1 Max with Elixir 1.20.5 / OTP 29 and
+igraph 1.0.1:
 
-| Algorithm | Graph size | Grafi (Elixir) | Grafi (NIF) | `:digraph` |
+| Algorithm | Graph size | Grafi (Elixir) | Grafi (NIF) | NIF speedup |
 |---|---|---|---|---|
-| Dijkstra single-pair | 1k vertices / 3k edges | TBD | TBD | TBD |
-| Dijkstra single-pair | 10k vertices / 30k edges | TBD | TBD | TBD |
-| PageRank (100 iter)   | 1k vertices / 3k edges | TBD | TBD | — |
-| PageRank (100 iter)   | 10k vertices / 30k edges | TBD | TBD | — |
-| Betweenness           | 1k vertices / 3k edges | TBD | TBD | — |
-| Louvain               | 10k vertices / 30k edges | — | TBD | — |
+| Dijkstra single-pair | 1k vertices / 5k edges | 0.68 ms | 1.42 ms | 0.5x |
+| Dijkstra single-pair | 10k vertices / 50k edges | 7.2 ms | 19.4 ms | 0.4x |
+| PageRank | 1k vertices / 5k edges | 4.6 ms | 2.2 ms | 2.1x |
+| PageRank | 10k vertices / 50k edges | 45.6 ms | 26.7 ms | 1.7x |
+| SCC | 1k vertices / 5k edges | 1.4 ms | 1.4 ms | 1.0x |
+| SCC | 10k vertices / 50k edges | 20.9 ms | 19.8 ms | 1.1x |
+| Betweenness | 1k vertices / 5k edges | 1.36 s | 50 ms | 27x |
+| Betweenness | 10k vertices / 50k edges | 208 s | 5.8 s | 36x |
+| Closeness | 1k vertices / 5k edges | 1.03 s | 92 ms | 11x |
+| Closeness | 10k vertices / 50k edges | 172 s | 13.1 s | 13x |
 
-> Real numbers will be filled in once `mix bench` has been run in a
-> clean environment. Run it locally with `mix bench` to compare against
-> your hardware.
+The NIF pays off on the all-pairs algorithms (betweenness, closeness). For a
+single Dijkstra query the CSR conversion costs more than the search itself,
+so `engine: :elixir` is the faster choice there. The 10k betweenness and
+closeness figures are single runs. Results vary with graph topology, edge
+count and hardware.
+
+Plain `mix bench` runs a separate set of single-engine complexity scenarios
+(see `bench/run.exs`).
 
 ## Comparison with libgraph
 
