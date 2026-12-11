@@ -141,7 +141,7 @@ Build knobs (environment variables at `mix compile` time):
 
 ```elixir
 # Build a graph of Greek cities
-g = Grafi.new()
+g = Grafi.new(type: :undirected)
   |> Grafi.add_edges([
     {:athens, :sparta, weight: 210.0},
     {:athens, :corinth, weight: 80.0},
@@ -164,7 +164,7 @@ Grafi.has_cycle?(g)
 
 # Community detection (requires igraph NIF)
 Grafi.louvain(g)
-#=> {:ok, %{membership: %{...}, modularity: 0.42, n_communities: 2, ...}}
+#=> {:ok, %{membership: %{...}, communities: %{...}, modularity: 0.033, n_communities: 2}}
 
 # Export to Graphviz
 Grafi.to_dot(g) |> File.write!("cities.dot")

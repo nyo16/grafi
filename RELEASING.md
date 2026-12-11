@@ -64,7 +64,10 @@ published artefact.
    - finally, after approval in the `hex` environment: re-checks every
      published artefact against the release's `checksum.exs` (exactly 4
      entries) and runs `mix hex.publish --yes` (package and docs) from the
-     tag with that `checksum.exs` in the package.
+     tag with that `checksum.exs` in the package. Hex stages the package
+     and docs instead of publishing them: the job ends green with
+     `Package staged for approval at https://hex.pm/dashboard/staged-releases/...`
+     in its log.
 
    `publish` runs only when every earlier job succeeded, so a failure stops
    Hex publishing on its own. With immutable releases a published `vX.Y.Z`
@@ -81,7 +84,11 @@ published artefact.
    cat /tmp/rel/checksum.exs   # 4 entries, the names consumers request
    ```
 
-4. **Back to development.** In one PR, commit the release's `checksum.exs`
+4. **Approve the staged release on hex.pm.** Open the link from the
+   `publish` job log (hex.pm → Dashboard → Staged releases) and approve it.
+   Until then `grafi X.Y.Z` is not on Hex; a staged release expires after
+   7 days.
+5. **Back to development.** In one PR, commit the release's `checksum.exs`
    (a record of what shipped) and set `@version` to the next `X.Y.(Z+1)-dev`.
 
 ## Supported targets and runtimes
