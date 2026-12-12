@@ -411,6 +411,142 @@ defmodule Grafi.Algo.Centrality do
     Map.new(raw, fn {v, x} -> {v, x * scale} end)
   end
 
+  @doc """
+  Edge betweenness centrality via Brandes' algorithm.
+
+  Returns `%{{u, v} => float()}` for every simple loopless edge in `g`. For
+  undirected graphs each edge is keyed once with `u <= v` (Erlang term order).
+
+  ## Options
+
+    * `:weighted` — use edge weights as shortest-path lengths (default `false`).
+      Positive weights required when `true`.
+    * `:normalized` — divide by `V*(V-1)` (directed) or `V*(V-1)/2`
+      (undirected) when `V > 1` (default `true`).
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  ## Examples
+
+      iex> g = Grafi.new(type: :undirected) |> Grafi.add_edges([{:a, :b}, {:b, :c}])
+      iex> eb = Grafi.Algo.Centrality.edge_betweenness(g, normalized: false)
+      iex> {eb[{:a, :b}], eb[{:b, :c}]}
+      {2.0, 2.0}
+  """
+  @spec edge_betweenness(Graph.t(), keyword()) :: %{{any(), any()} => float()}
+  def edge_betweenness(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, weighted: false, normalized: true, engine: :auto)
+    weighted? = opts[:weighted]
+    normalized? = opts[:normalized]
+
+    unless is_boolean(weighted?) do
+      raise ArgumentError, "expected :weighted to be a boolean, got: #{inspect(weighted?)}"
+    end
+
+    unless is_boolean(normalized?) do
+      raise ArgumentError, "expected :normalized to be a boolean, got: #{inspect(normalized?)}"
+    end
+
+    if weighted? do
+      for e <- Graph.edges(g) do
+        if e.weight <= 0 do
+          raise ArgumentError, "weighted edge_betweenness requires strictly positive edge weights"
+        end
+      end
+    end
+
+    if Graph.num_edges(g) == 0 do
+      %{}
+    else
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, mod} ->
+          edge_betweenness_nif(mod, g, weighted?, normalized?)
+
+        :elixir ->
+          edge_betweenness_elixir(g, weighted?, normalized?)
+
+        {:error, :nif_not_available} ->
+          raise Grafi.NIFError, reason: :nif_not_available
+      end
+    end
+  end
+
+  defp edge_betweenness_nif(mod, g, weighted?, normalized?) do
+    {_idx, csr} = Graph.to_csr(g)
+    idx_to_v = csr.vertices
+
+    case mod.nif_edge_betweenness(csr, weighted?, normalized?) do
+      {:error, :non_positive_weight} ->
+        raise ArgumentError, "weighted edge_betweenness requires strictly positive edge weights"
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      rows ->
+        directed? = g.type == :directed
+
+        Map.new(rows, fn {u_i, v_i, score} ->
+          u = elem(idx_to_v, u_i)
+          v = elem(idx_to_v, v_i)
+          key = if directed? or u <= v, do: {u, v}, else: {v, u}
+          {key, score}
+        end)
+    end
+  end
+
+  defp edge_betweenness_elixir(g, weighted?, normalized?) do
+    vs = Graph.vertices(g)
+    directed? = g.type == :directed
+
+    base =
+      for e <- Graph.edges(g), e.from !== e.to, into: %{} do
+        key = if directed? or e.from <= e.to, do: {e.from, e.to}, else: {e.to, e.from}
+        {key, 0.0}
+      end
+
+    if map_size(base) == 0 do
+      %{}
+    else
+      raw =
+        Enum.reduce(vs, base, fn s, eb ->
+          {stack, sigma, pred} = if weighted?, do: sssp_dijkstra(g, s), else: sssp_bfs(g, s)
+          accumulate_edges(stack, sigma, pred, directed?, eb)
+        end)
+
+      scale = edge_betweenness_scale(length(vs), g.type, normalized?)
+      Map.new(raw, fn {edge, x} -> {edge, x * scale} end)
+    end
+  end
+
+  defp accumulate_edges(stack, sigma, pred, directed?, eb) do
+    {_delta, eb} =
+      Enum.reduce(stack, {%{}, eb}, fn w, {delta, eb_acc} ->
+        delta_w = Map.get(delta, w, 0.0)
+        coeff = (1.0 + delta_w) / Map.fetch!(sigma, w)
+
+        Enum.reduce(Map.get(pred, w, []), {delta, eb_acc}, fn v, {d_acc, e_acc} ->
+          c = Map.fetch!(sigma, v) * coeff
+          key = if directed? or v <= w, do: {v, w}, else: {w, v}
+
+          {
+            Map.update(d_acc, v, c, &(&1 + c)),
+            Map.update(e_acc, key, c, &(&1 + c))
+          }
+        end)
+      end)
+
+    eb
+  end
+
+  defp edge_betweenness_scale(n, type, normalized?) do
+    pair_factor = if type == :directed, do: 1.0, else: 0.5
+
+    if not normalized? or n <= 1 do
+      pair_factor
+    else
+      1.0 / (n * (n - 1))
+    end
+  end
+
   defp accumulate(stack, sigma, pred, s, cb) do
     {_delta, cb} =
       Enum.reduce(stack, {%{}, cb}, fn w, {delta, cb} ->

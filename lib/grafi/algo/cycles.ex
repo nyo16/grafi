@@ -186,6 +186,336 @@ defmodule Grafi.Algo.Cycles do
     end)
   end
 
+  @doc """
+  Enumerates elementary (simple) cycles in `g` — cycles with no repeated
+  vertices, returned as `[v0, v1, ..., vk]` (without repeating `v0` at the end).
+
+  Uses Johnson's algorithm for directed graphs (and canonical-orientation DFS
+  for undirected graphs). Self-loops are returned as `[v]`.
+
+  ## Options
+
+    * `:max_length` — maximum cycle length in vertices (positive integer or
+      `nil`, default `nil`).
+    * `:max_results` — maximum number of cycles to return (positive integer or
+      `nil`, default `nil`).
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  ## Examples
+
+      iex> g = Grafi.new() |> Grafi.add_edges([{:a, :b}, {:b, :c}, {:c, :a}, {:b, :a}])
+      iex> Grafi.Algo.Cycles.simple_cycles(g) |> Enum.map(&Enum.sort/1) |> Enum.sort()
+      [[:a, :b], [:a, :b, :c]]
+  """
+  @spec simple_cycles(Graph.t(), keyword()) :: [[any()]]
+  def simple_cycles(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, max_length: nil, max_results: nil, engine: :auto)
+    max_len = validate_opt_pos_int!(opts[:max_length], :max_length)
+    max_res = validate_opt_pos_int!(opts[:max_results], :max_results)
+
+    if Graph.empty?(g) do
+      []
+    else
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, mod} ->
+          simple_cycles_nif(mod, g, max_len, max_res)
+
+        :elixir ->
+          simple_cycles_elixir(g, max_len, max_res)
+
+        {:error, :nif_not_available} ->
+          raise Grafi.NIFError, reason: :nif_not_available
+      end
+    end
+  end
+
+  @doc """
+  Returns a fundamental cycle basis of an undirected graph via Paton's
+  algorithm. Every cycle in the graph can be formed as the symmetric difference
+  of cycles in the basis (size `E_simple - V + C` plus any self-loops).
+
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  Returns `{:ok, [[vertex]]}` or `{:error, :directed_unsupported | :nif_not_available}`.
+
+  ## Examples
+
+      iex> g = Grafi.complete_graph(4, type: :undirected)
+      iex> {:ok, basis} = Grafi.Algo.Cycles.cycle_basis(g)
+      iex> length(basis)
+      3
+  """
+  @spec cycle_basis(Graph.t(), keyword()) ::
+          {:ok, [[any()]]} | {:error, :directed_unsupported | :nif_not_available}
+  def cycle_basis(g, opts \\ [])
+
+  def cycle_basis(%Graph{type: :directed}, opts) do
+    _ = Keyword.validate!(opts, engine: :auto)
+    {:error, :directed_unsupported}
+  end
+
+  def cycle_basis(%Graph{type: :undirected} = g, opts) do
+    opts = Keyword.validate!(opts, engine: :auto)
+
+    if Graph.empty?(g) do
+      {:ok, []}
+    else
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, mod} ->
+          cycle_basis_nif(mod, g)
+
+        :elixir ->
+          {:ok, cycle_basis_elixir(g)}
+
+        {:error, :nif_not_available} = err ->
+          err
+      end
+    end
+  end
+
+  defp simple_cycles_nif(mod, g, max_len, max_res) do
+    {_idx, csr} = Graph.to_csr(g)
+    idx_to_v = csr.vertices
+
+    case mod.nif_simple_cycles(csr, max_len || 0, max_res || 0) do
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      cycles ->
+        Enum.map(cycles, fn cy -> Enum.map(cy, &elem(idx_to_v, &1)) end)
+    end
+  end
+
+  defp cycle_basis_nif(mod, g) do
+    {_idx, csr} = Graph.to_csr(g)
+    idx_to_v = csr.vertices
+
+    case mod.nif_cycle_basis(csr) do
+      {:error, :directed_unsupported} ->
+        {:error, :directed_unsupported}
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      cycles ->
+        {:ok, Enum.map(cycles, fn cy -> Enum.map(cy, &elem(idx_to_v, &1)) end)}
+    end
+  end
+
+  defp simple_cycles_elixir(g, max_len, max_res) do
+    vs = Graph.vertices(g) |> Enum.sort()
+    v_to_idx = vs |> Enum.with_index() |> Map.new()
+    n = length(vs)
+    len_limit = if max_len == nil, do: n, else: min(max_len, n)
+    cap = max_res || :infinity
+
+    adj =
+      Map.new(vs, fn v ->
+        nbrs = g |> Graph.out_neighbors(v) |> Enum.uniq() |> Enum.sort()
+        {v, nbrs}
+      end)
+
+    # Self-loops first (length 1)
+    {loops, count} =
+      if len_limit >= 1 do
+        Enum.reduce_while(vs, {[], 0}, fn v, {acc, cnt} ->
+          if is_integer(cap) and cnt >= cap do
+            {:halt, {acc, cnt}}
+          else
+            if v in Map.fetch!(adj, v) do
+              {:cont, {[[v] | acc], cnt + 1}}
+            else
+              {:cont, {acc, cnt}}
+            end
+          end
+        end)
+      else
+        {[], 0}
+      end
+
+    min_len = if g.type == :directed, do: 2, else: 3
+
+    if len_limit < min_len or (is_integer(cap) and count >= cap) do
+      Enum.reverse(loops)
+    else
+      undirected? = g.type == :undirected
+
+      {all, _} =
+        Enum.reduce_while(vs, {loops, count}, fn s, {acc, cnt} ->
+          if is_integer(cap) and cnt >= cap do
+            {:halt, {acc, cnt}}
+          else
+            ctx = %{
+              s: s,
+              s_idx: Map.fetch!(v_to_idx, s),
+              v2i: v_to_idx,
+              adj: adj,
+              undir: undirected?,
+              minl: min_len,
+              maxl: len_limit,
+              cap: cap
+            }
+
+            {acc2, cnt2} =
+              dfs_simple_cycles([{s, Map.fetch!(adj, s)}], [s], MapSet.new([s]), ctx, acc, cnt)
+
+            {:cont, {acc2, cnt2}}
+          end
+        end)
+
+      Enum.reverse(all)
+    end
+  end
+
+  defp dfs_simple_cycles([], _path, _on, _ctx, acc, cnt), do: {acc, cnt}
+
+  defp dfs_simple_cycles(_st, _path, _on, %{cap: cap}, acc, cnt)
+       when is_integer(cap) and cnt >= cap,
+       do: {acc, cnt}
+
+  defp dfs_simple_cycles([{v, []} | rest], [_ | pt], on, ctx, acc, cnt) do
+    dfs_simple_cycles(rest, pt, MapSet.delete(on, v), ctx, acc, cnt)
+  end
+
+  defp dfs_simple_cycles([{v, [w | more]} | rest], path, on, ctx, acc, cnt) do
+    w_idx = Map.fetch!(ctx.v2i, w)
+
+    cond do
+      w === v or w_idx < ctx.s_idx ->
+        dfs_simple_cycles([{v, more} | rest], path, on, ctx, acc, cnt)
+
+      w === ctx.s ->
+        {acc, cnt} = maybe_emit_cycle(path, ctx, acc, cnt)
+        dfs_simple_cycles([{v, more} | rest], path, on, ctx, acc, cnt)
+
+      length(path) < ctx.maxl and not MapSet.member?(on, w) ->
+        dfs_simple_cycles(
+          [{w, Map.fetch!(ctx.adj, w)}, {v, more} | rest],
+          [w | path],
+          MapSet.put(on, w),
+          ctx,
+          acc,
+          cnt
+        )
+
+      true ->
+        dfs_simple_cycles([{v, more} | rest], path, on, ctx, acc, cnt)
+    end
+  end
+
+  defp maybe_emit_cycle(path, ctx, acc, cnt) do
+    plen = length(path)
+
+    if plen >= ctx.minl and plen <= ctx.maxl do
+      ordered = Enum.reverse(path)
+
+      emit? =
+        if ctx.undir do
+          [_, second | _] = ordered
+          last = hd(path)
+          Map.fetch!(ctx.v2i, second) < Map.fetch!(ctx.v2i, last)
+        else
+          true
+        end
+
+      if emit?, do: {[ordered | acc], cnt + 1}, else: {acc, cnt}
+    else
+      {acc, cnt}
+    end
+  end
+
+  defp cycle_basis_elixir(g) do
+    vs = Graph.vertices(g) |> Enum.sort()
+    adj = Map.new(vs, fn v -> {v, g |> Graph.out_neighbors(v) |> Enum.uniq() |> Enum.sort()} end)
+
+    loops = for v <- vs, v in Map.fetch!(adj, v), do: [v]
+
+    {_visited, _parent, _depth, _used, basis} =
+      Enum.reduce(vs, {MapSet.new(), %{}, %{}, %{}, Enum.reverse(loops)}, fn root,
+                                                                             {vis, par, dep, used,
+                                                                              acc} ->
+        if MapSet.member?(vis, root) do
+          {vis, par, dep, used, acc}
+        else
+          paton_dfs(
+            [root],
+            adj,
+            MapSet.put(vis, root),
+            Map.put(par, root, root),
+            Map.put(dep, root, 0),
+            used,
+            acc
+          )
+        end
+      end)
+
+    Enum.reverse(basis)
+  end
+
+  defp paton_dfs([], _adj, vis, par, dep, used, acc), do: {vis, par, dep, used, acc}
+
+  defp paton_dfs([z | stack], adj, vis, par, dep, used, acc) do
+    {stack, vis, par, dep, used, acc} =
+      adj
+      |> Map.fetch!(z)
+      |> Enum.reduce({stack, vis, par, dep, used, acc}, fn w, {st, vi, pa, de, us, ac} ->
+        cond do
+          w === z ->
+            {st, vi, pa, de, us, ac}
+
+          not MapSet.member?(vi, w) ->
+            us = Map.update(us, w, MapSet.new([z]), &MapSet.put(&1, z))
+
+            {
+              [w | st],
+              MapSet.put(vi, w),
+              Map.put(pa, w, z),
+              Map.put(de, w, Map.fetch!(de, z) + 1),
+              us,
+              ac
+            }
+
+          not MapSet.member?(Map.get(us, z, MapSet.new()), w) ->
+            cycle = build_paton_cycle(z, w, pa, de)
+            us = Map.update(us, w, MapSet.new([z]), &MapSet.put(&1, z))
+            {st, vi, pa, de, us, [cycle | ac]}
+
+          true ->
+            {st, vi, pa, de, us, ac}
+        end
+      end)
+
+    paton_dfs(stack, adj, vis, par, dep, used, acc)
+  end
+
+  defp build_paton_cycle(u, v, par, dep) do
+    {u, left} = climb_to_depth(u, Map.fetch!(dep, u), Map.fetch!(dep, v), par, [])
+    {v, right} = climb_to_depth(v, Map.fetch!(dep, v), Map.fetch!(dep, u), par, [])
+    {lca, left, right} = climb_together(u, v, par, left, right)
+    Enum.reverse([lca | left]) ++ right
+  end
+
+  defp climb_to_depth(u, du, target_d, par, acc) when du > target_d do
+    climb_to_depth(Map.fetch!(par, u), du - 1, target_d, par, [u | acc])
+  end
+
+  defp climb_to_depth(u, _du, _target_d, _par, acc), do: {u, acc}
+
+  defp climb_together(u, u, _par, left, right), do: {u, left, right}
+
+  defp climb_together(u, v, par, left, right) do
+    climb_together(Map.fetch!(par, u), Map.fetch!(par, v), par, [u | left], [v | right])
+  end
+
+  defp validate_opt_pos_int!(nil, _name), do: nil
+  defp validate_opt_pos_int!(v, _name) when is_integer(v) and v > 0, do: v
+
+  defp validate_opt_pos_int!(v, name) do
+    raise ArgumentError, "expected :#{name} to be a positive integer or nil, got: #{inspect(v)}"
+  end
+
   # ── Internal ──────────────────────────────────────────────────────────
 
   # Colour-marking DFS shared by has_cycle?/1 and find_cycle/1. `parent` is
