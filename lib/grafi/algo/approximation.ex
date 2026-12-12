@@ -284,17 +284,17 @@ defmodule Grafi.Algo.Approximation do
   end
 
   defp preorder_dfs(adj, start) do
-    do_preorder([start], adj, MapSet.new(), []) |> Enum.reverse()
+    do_preorder([start], adj, %{}, []) |> Enum.reverse()
   end
 
   defp do_preorder([], _adj, _vis, acc), do: acc
 
   defp do_preorder([v | rest], adj, vis, acc) do
-    if MapSet.member?(vis, v) do
+    if is_map_key(vis, v) do
       do_preorder(rest, adj, vis, acc)
     else
       nbrs = Map.get(adj, v, [])
-      do_preorder(nbrs ++ rest, adj, MapSet.put(vis, v), [v | acc])
+      do_preorder(nbrs ++ rest, adj, Map.put(vis, v, true), [v | acc])
     end
   end
 

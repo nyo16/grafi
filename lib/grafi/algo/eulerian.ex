@@ -240,7 +240,7 @@ defmodule Grafi.Algo.Eulerian do
 
     # Sort neighbor lists deterministically
     adj = Map.new(adj, fn {u, list} -> {u, Enum.sort(list)} end)
-    verts = hierholzer_loop([start], adj, MapSet.new(), [])
+    verts = hierholzer_loop([start], adj, %{}, [])
     verts |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> {a, b} end)
   end
 
@@ -253,7 +253,7 @@ defmodule Grafi.Algo.Eulerian do
       end)
 
     adj = Map.new(adj, fn {u, list} -> {u, Enum.sort(list)} end)
-    verts = hierholzer_loop([start], adj, MapSet.new(), [])
+    verts = hierholzer_loop([start], adj, %{}, [])
     verts |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> {a, b} end)
   end
 
@@ -263,7 +263,7 @@ defmodule Grafi.Algo.Eulerian do
     case pop_unused_edge(Map.get(adj, v, []), used) do
       {:ok, {next_v, eid}, remaining} ->
         adj = Map.put(adj, v, remaining)
-        hierholzer_loop([next_v | stack], adj, MapSet.put(used, eid), circuit)
+        hierholzer_loop([next_v | stack], adj, Map.put(used, eid, true), circuit)
 
       :empty ->
         adj = Map.put(adj, v, [])
@@ -274,7 +274,7 @@ defmodule Grafi.Algo.Eulerian do
   defp pop_unused_edge([], _used), do: :empty
 
   defp pop_unused_edge([{_to, eid} = edge | rest], used) do
-    if MapSet.member?(used, eid), do: pop_unused_edge(rest, used), else: {:ok, edge, rest}
+    if is_map_key(used, eid), do: pop_unused_edge(rest, used), else: {:ok, edge, rest}
   end
 
   # ── Helpers ───────────────────────────────────────────────────────────

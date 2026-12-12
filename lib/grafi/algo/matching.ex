@@ -658,7 +658,7 @@ defmodule Grafi.Algo.Matching do
 
   defp blossom_find_path(root, vs, adj, mate) do
     base = Map.new(vs, &{&1, &1})
-    used = MapSet.new([root])
+    used = %{root => true}
     q = :queue.in(root, :queue.new())
     blossom_bfs(q, root, vs, adj, mate, %{}, base, used)
   end
@@ -692,7 +692,7 @@ defmodule Grafi.Algo.Matching do
 
       to === root or (Map.has_key?(mate, to) and Map.has_key?(parent, Map.fetch!(mate, to))) ->
         cur_base = blossom_lca(v, to, mate, parent, base)
-        {parent, in_b} = blossom_mark_path(v, cur_base, to, mate, parent, base, MapSet.new())
+        {parent, in_b} = blossom_mark_path(v, cur_base, to, mate, parent, base, %{})
         {parent, in_b} = blossom_mark_path(to, cur_base, v, mate, parent, base, in_b)
         {base, used, q} = blossom_contract(vs, cur_base, in_b, base, used, q)
         blossom_scan_nbrs(rest, v, root, vs, mate, parent, base, used, q)
@@ -713,7 +713,7 @@ defmodule Grafi.Algo.Matching do
               mate,
               parent,
               base,
-              MapSet.put(used, m),
+              Map.put(used, m, true),
               :queue.in(m, q)
             )
         end
@@ -724,13 +724,13 @@ defmodule Grafi.Algo.Matching do
   end
 
   defp blossom_lca(a, b, mate, parent, base) do
-    anc_a = collect_lca_chain(a, mate, parent, base, MapSet.new())
+    anc_a = collect_lca_chain(a, mate, parent, base, %{})
     find_first_in_chain(b, mate, parent, base, anc_a)
   end
 
   defp collect_lca_chain(a, mate, parent, base, set) do
     ba = Map.fetch!(base, a)
-    set = MapSet.put(set, ba)
+    set = Map.put(set, ba, true)
 
     case Map.fetch(mate, ba) do
       :error ->
@@ -747,7 +747,7 @@ defmodule Grafi.Algo.Matching do
   defp find_first_in_chain(b, mate, parent, base, anc_a) do
     bb = Map.fetch!(base, b)
 
-    if MapSet.member?(anc_a, bb) do
+    if is_map_key(anc_a, bb) do
       bb
     else
       mb = Map.fetch!(mate, bb)
@@ -763,7 +763,7 @@ defmodule Grafi.Algo.Matching do
     else
       mv = Map.fetch!(mate, v)
       bmv = Map.fetch!(base, mv)
-      in_b = in_b |> MapSet.put(bv) |> MapSet.put(bmv)
+      in_b = in_b |> Map.put(bv, true) |> Map.put(bmv, true)
       parent = Map.put(parent, v, children)
       blossom_mark_path(Map.fetch!(parent, mv), b, mv, mate, parent, base, in_b)
     end
@@ -771,13 +771,13 @@ defmodule Grafi.Algo.Matching do
 
   defp blossom_contract(vs, cur_base, in_b, base, used, q) do
     Enum.reduce(vs, {base, used, q}, fn i, {b_acc, u_acc, q_acc} ->
-      if MapSet.member?(in_b, Map.fetch!(b_acc, i)) do
+      if is_map_key(in_b, Map.fetch!(b_acc, i)) do
         b_acc = Map.put(b_acc, i, cur_base)
 
-        if MapSet.member?(u_acc, i) do
+        if is_map_key(u_acc, i) do
           {b_acc, u_acc, q_acc}
         else
-          {b_acc, MapSet.put(u_acc, i), :queue.in(i, q_acc)}
+          {b_acc, Map.put(u_acc, i, true), :queue.in(i, q_acc)}
         end
       else
         {b_acc, u_acc, q_acc}
