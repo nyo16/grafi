@@ -397,7 +397,12 @@ defmodule Grafi.Algo.CommunityTest do
         assert {:ok, i_cpm} =
                  Community.leiden(g, objective: :cpm, resolution: 0.3, engine: :igraph)
 
-        assert abs(r_cpm.modularity - i_cpm.modularity) <= 0.02,
+        # igraph's unseeded Leiden CPM varies by ~0.025 on random ER graphs
+        # (and Rust's deterministic pass often finds a slightly higher quality
+        # partition), so allow Rust to exceed igraph by up to 0.05 while still
+        # ensuring it never trails igraph by more than 0.02.
+        assert r_cpm.modularity >= i_cpm.modularity - 0.02 and
+                 abs(r_cpm.modularity - i_cpm.modularity) <= 0.05,
                "leiden cpm #{name}: rust=#{r_cpm.modularity} igraph=#{i_cpm.modularity}"
       end
     end
