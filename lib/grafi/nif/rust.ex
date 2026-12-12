@@ -383,4 +383,64 @@ defmodule Grafi.NIF.Rust do
   # :badarg_threshold, :invalid_threshold, :badarg_seed.
   def nif_slpa(_csr_map, _iterations, _threshold, _seed),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [[index]]: elementary cycles up to max_length (0 = unbounded) and
+  # max_results (0 = unbounded).
+  def nif_simple_cycles(_csr_map, _max_length, _max_results),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [[index]]: fundamental cycle basis of an undirected graph (Paton).
+  # Errors: :directed_unsupported.
+  def nif_cycle_basis(_csr_map),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [[index]]: all simple paths from source to target up to cutoff edges
+  # (0 = n - 1) and max_results paths (0 = unbounded).
+  def nif_all_simple_paths(_csr_map, _source, _target, _cutoff, _max_results),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {total_flow, total_cost, [{u, v, net_flow}]}.
+  # `edges` is [{u, v, cap, cost}]; `demand` is float or :infinity.
+  def nif_min_cost_max_flow(_n_vertices, _directed?, _edges, _source, _sink, _demand),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {cut_value, [side_a_indices]} global minimum cut (Stoer-Wagner).
+  # Errors: :directed_unsupported, :too_few_vertices, :negative_weight.
+  def nif_stoer_wagner(_csr_map),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [{u, v, score}] edge betweenness centrality per simple loopless edge.
+  def nif_edge_betweenness(_csr_map, _weighted?, _normalized?),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {[color], num_colors} greedy coloring with :dsatur | :largest_first |
+  # :smallest_last | :random.
+  def nif_greedy_color(_csr_map, _strategy, _seed),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [[index]] unbiased or Node2Vec (p, q) biased random walks.
+  def nif_random_walks(
+        _csr_map,
+        _starts,
+        _walk_length,
+        _walks_per_node,
+        _p,
+        _q,
+        _weighted?,
+        _seed
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # Packed native-endian f64 binary of length n_vertices * dim * 8 (FastRP).
+  def nif_fast_rp(_csr_map, _dim, _iteration_weights, _normalization_strength, _weighted?, _seed),
+    do: :erlang.nif_error(:nif_not_loaded)
 end

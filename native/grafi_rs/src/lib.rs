@@ -30,14 +30,18 @@ mod apsp;
 mod betweenness;
 mod cliques;
 mod closeness;
+mod coloring;
 mod community;
 mod csr;
 mod dijkstra;
 mod eccentricity;
+mod embedding;
 mod fault;
+mod flow_cut;
 mod harmonic;
 mod max_flow;
 mod pagerank;
+mod paths_cycles;
 mod scc;
 mod spectral;
 mod topo;
@@ -53,10 +57,11 @@ mod nif {
     use crate::csr::Graph;
     use crate::fault::Fault;
     use crate::{
-        apsp, betweenness, cliques, closeness, community, dijkstra, eccentricity, harmonic,
-        max_flow, pagerank, scc, spectral, topo, vf2, yen,
+        apsp, betweenness, cliques, closeness, coloring, community, dijkstra, eccentricity,
+        embedding, flow_cut, harmonic, max_flow, pagerank, paths_cycles, scc, spectral, topo, vf2,
+        yen,
     };
-    use rustler::{Atom, Binary, Encoder, Env, Error, NifResult, Term};
+    use rustler::{Atom, Binary, Encoder, Env, Error, NifResult, OwnedBinary, Term};
 
     mod atoms {
         rustler::atoms! {
@@ -66,6 +71,10 @@ mod nif {
             infinity,
             modularity,
             cpm,
+            dsatur,
+            largest_first,
+            smallest_last,
+            random,
             row_offsets,
             col_indices,
             weights,
@@ -592,6 +601,207 @@ mod nif {
         let seed: u64 = arg(seed, "badarg_seed")?;
         let iters = usize::try_from(iterations).unwrap_or(usize::MAX);
         Ok(community::slpa(&g, iters, threshold, seed)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_simple_cycles<'a>(
+        csr: Term<'a>,
+        max_length: Term<'a>,
+        max_results: Term<'a>,
+    ) -> NifResult<Vec<Vec<u32>>> {
+        let g = graph(csr)?;
+        let max_len_i: i64 = arg(max_length, "badarg_max_length")?;
+        if max_len_i < 0 {
+            return Err(Fault("invalid_max_length").into());
+        }
+        let max_res_i: i64 = arg(max_results, "badarg_max_results")?;
+        if max_res_i < 0 {
+            return Err(Fault("invalid_max_results").into());
+        }
+        let max_len = usize::try_from(max_len_i).unwrap_or(usize::MAX);
+        let max_res = usize::try_from(max_res_i).unwrap_or(usize::MAX);
+        Ok(paths_cycles::simple_cycles(&g, max_len, max_res)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_cycle_basis(csr: Term<'_>) -> NifResult<Vec<Vec<u32>>> {
+        Ok(paths_cycles::cycle_basis(&graph(csr)?)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_all_simple_paths<'a>(
+        csr: Term<'a>,
+        source: Term<'a>,
+        target: Term<'a>,
+        cutoff: Term<'a>,
+        max_results: Term<'a>,
+    ) -> NifResult<Vec<Vec<u32>>> {
+        let g = graph(csr)?;
+        let src_i: i64 = arg(source, "badarg_source")?;
+        let dst_i: i64 = arg(target, "badarg_target")?;
+        let cut_i: i64 = arg(cutoff, "badarg_cutoff")?;
+        let cap_i: i64 = arg(max_results, "badarg_max_results")?;
+        if cut_i < 0 {
+            return Err(Fault("invalid_cutoff").into());
+        }
+        if cap_i < 0 {
+            return Err(Fault("invalid_max_results").into());
+        }
+        let src = usize::try_from(src_i).map_err(|_| Fault::OUT_OF_BOUNDS)?;
+        let dst = usize::try_from(dst_i).map_err(|_| Fault::OUT_OF_BOUNDS)?;
+        let cut = usize::try_from(cut_i).unwrap_or(usize::MAX);
+        let cap = usize::try_from(cap_i).unwrap_or(usize::MAX);
+        Ok(paths_cycles::all_simple_paths(&g, src, dst, cut, cap)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_min_cost_max_flow<'a>(
+        n_vertices: Term<'a>,
+        directed: Term<'a>,
+        edges: Term<'a>,
+        source: Term<'a>,
+        sink: Term<'a>,
+        demand: Term<'a>,
+    ) -> NifResult<flow_cut::MinCostFlowResult> {
+        let n_i: i64 = arg(n_vertices, "badarg_n_vertices")?;
+        let n = usize::try_from(n_i).map_err(|_| Fault::INVALID_CSR)?;
+        let dir: bool = arg(directed, "badarg_directed")?;
+        let edge_list: Vec<(u32, u32, f64, f64)> = arg(edges, "badarg_edges")?;
+        let src_i: i64 = arg(source, "badarg_source")?;
+        let dst_i: i64 = arg(sink, "badarg_sink")?;
+        let src = usize::try_from(src_i).map_err(|_| Fault::OUT_OF_BOUNDS)?;
+        let dst = usize::try_from(dst_i).map_err(|_| Fault::OUT_OF_BOUNDS)?;
+        let max_flow_limit = if demand
+            .decode::<Atom>()
+            .is_ok_and(|a| a == atoms::infinity())
+        {
+            f64::INFINITY
+        } else {
+            float(demand, "badarg_demand")?
+        };
+        let (flow, cost, flows) =
+            flow_cut::min_cost_max_flow(n, dir, &edge_list, src, dst, max_flow_limit)?;
+        let clean_flows = flows
+            .into_iter()
+            .map(|(u, v, f)| (u, v, finite(f)))
+            .collect();
+        Ok((finite(flow), finite(cost), clean_flows))
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_stoer_wagner(csr: Term<'_>) -> NifResult<(f64, Vec<u32>)> {
+        let (cut, side) = flow_cut::stoer_wagner(&graph(csr)?)?;
+        Ok((finite(cut), side))
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_edge_betweenness<'a>(
+        csr: Term<'a>,
+        weighted: Term<'a>,
+        normalized: Term<'a>,
+    ) -> NifResult<Vec<(u32, u32, f64)>> {
+        let g = graph(csr)?;
+        let weighted: bool = arg(weighted, "badarg_weighted")?;
+        let normalized: bool = arg(normalized, "badarg_normalized")?;
+        let rows = betweenness::edge_betweenness(&g, weighted, normalized)?;
+        Ok(rows
+            .into_iter()
+            .map(|(u, v, s)| (u, v, finite(s)))
+            .collect())
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_greedy_color<'a>(
+        csr: Term<'a>,
+        strategy: Term<'a>,
+        seed: Term<'a>,
+    ) -> NifResult<(Vec<u32>, usize)> {
+        let g = graph(csr)?;
+        let strat_atom: Atom = arg(strategy, "badarg_strategy")?;
+        let strat = if strat_atom == atoms::dsatur() {
+            coloring::Strategy::Dsatur
+        } else if strat_atom == atoms::largest_first() {
+            coloring::Strategy::LargestFirst
+        } else if strat_atom == atoms::smallest_last() {
+            coloring::Strategy::SmallestLast
+        } else if strat_atom == atoms::random() {
+            coloring::Strategy::Random
+        } else {
+            return Err(Fault("badarg_strategy").into());
+        };
+        let seed: u64 = arg(seed, "badarg_seed")?;
+        Ok(coloring::greedy_color(&g, strat, seed)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    #[allow(clippy::too_many_arguments)]
+    fn nif_random_walks<'a>(
+        csr: Term<'a>,
+        starts: Term<'a>,
+        walk_length: Term<'a>,
+        walks_per_node: Term<'a>,
+        p: Term<'a>,
+        q: Term<'a>,
+        weighted: Term<'a>,
+        seed: Term<'a>,
+    ) -> NifResult<Vec<Vec<u32>>> {
+        let g = graph(csr)?;
+        let starts_u32: Vec<u32> = arg(starts, "badarg_starts")?;
+        let starts_usize: Vec<usize> = starts_u32.into_iter().map(|s| s as usize).collect();
+        let len_i: i64 = arg(walk_length, "badarg_walk_length")?;
+        let cnt_i: i64 = arg(walks_per_node, "badarg_walks_per_node")?;
+        if len_i <= 0 {
+            return Err(Fault("invalid_walk_length").into());
+        }
+        if cnt_i <= 0 {
+            return Err(Fault("invalid_walks_per_node").into());
+        }
+        let p_val = float(p, "badarg_p")?;
+        let q_val = float(q, "badarg_q")?;
+        let weighted: bool = arg(weighted, "badarg_weighted")?;
+        let seed: u64 = arg(seed, "badarg_seed")?;
+        let walk_len = usize::try_from(len_i).unwrap_or(usize::MAX);
+        let walks_per = usize::try_from(cnt_i).unwrap_or(usize::MAX);
+        Ok(embedding::random_walks(
+            &g,
+            &starts_usize,
+            walk_len,
+            walks_per,
+            p_val,
+            q_val,
+            weighted,
+            seed,
+        )?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_fast_rp<'a>(
+        env: Env<'a>,
+        csr: Term<'a>,
+        dim: Term<'a>,
+        iteration_weights: Term<'a>,
+        normalization_strength: Term<'a>,
+        weighted: Term<'a>,
+        seed: Term<'a>,
+    ) -> NifResult<Binary<'a>> {
+        let g = graph(csr)?;
+        let dim_i: i64 = arg(dim, "badarg_dim")?;
+        if dim_i <= 0 {
+            return Err(Fault("invalid_dim").into());
+        }
+        let dim_u = usize::try_from(dim_i).unwrap_or(usize::MAX);
+        let weights: Vec<f64> = arg(iteration_weights, "badarg_iteration_weights")?;
+        let norm = float(normalization_strength, "badarg_normalization_strength")?;
+        let weighted: bool = arg(weighted, "badarg_weighted")?;
+        let seed: u64 = arg(seed, "badarg_seed")?;
+
+        let emb = embedding::fast_rp(&g, dim_u, &weights, norm, weighted, seed)?;
+        let byte_len = emb.len().checked_mul(8).ok_or(Fault::INTERNAL)?;
+        let mut owned = OwnedBinary::new(byte_len);
+        for (dst, &val) in owned.as_mut_slice().chunks_exact_mut(8).zip(emb.iter()) {
+            dst.copy_from_slice(&finite(val).to_ne_bytes());
+        }
+        Ok(owned.release(env))
     }
 
     rustler::init!("Elixir.Grafi.NIF.Rust");

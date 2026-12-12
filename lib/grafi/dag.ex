@@ -263,6 +263,56 @@ defmodule Grafi.DAG do
   @spec to_graph(t()) :: Graph.t()
   def to_graph(%__MODULE__{graph: g}), do: g
 
+  @doc """
+  Returns the `MapSet` of all proper ancestors of `vertex` in the DAG.
+
+  Raises `ArgumentError` if `vertex` is not in the DAG.
+  """
+  @spec ancestors(t(), any()) :: MapSet.t()
+  def ancestors(%__MODULE__{graph: g}, vertex), do: Traversal.ancestors(g, vertex)
+
+  @doc """
+  Returns the `MapSet` of all proper descendants of `vertex` in the DAG.
+
+  Raises `ArgumentError` if `vertex` is not in the DAG.
+  """
+  @spec descendants(t(), any()) :: MapSet.t()
+  def descendants(%__MODULE__{graph: g}, vertex), do: Traversal.descendants(g, vertex)
+
+  @doc """
+  Returns the transitive reduction of the DAG — a new `%Grafi.DAG{}` with all
+  redundant transitive edges removed while preserving exact reachability.
+
+  ## Examples
+
+      iex> dag = Grafi.DAG.new() |> Grafi.DAG.add_edges([{:a, :b}, {:b, :c}, {:a, :c}])
+      iex> red = Grafi.DAG.transitive_reduction(dag)
+      iex> Grafi.num_edges(Grafi.DAG.to_graph(red))
+      2
+  """
+  @spec transitive_reduction(t()) :: t()
+  def transitive_reduction(%__MODULE__{graph: g}) do
+    {:ok, reduced} = Traversal.transitive_reduction(g)
+    %__MODULE__{graph: reduced}
+  end
+
+  @doc """
+  Returns all lowest common ancestors of `u` and `v` in the DAG.
+  """
+  @spec all_lowest_common_ancestors(t(), any(), any()) ::
+          {:ok, MapSet.t()} | {:error, :no_such_vertex}
+  def all_lowest_common_ancestors(%__MODULE__{graph: g}, u, v),
+    do: Traversal.all_lowest_common_ancestors(g, u, v)
+
+  @doc """
+  Returns a lowest common ancestor of `u` and `v` in the DAG, or
+  `{:error, :no_common_ancestor}` / `{:error, :no_such_vertex}`.
+  """
+  @spec lowest_common_ancestor(t(), any(), any()) ::
+          {:ok, any()} | {:error, :no_common_ancestor | :no_such_vertex}
+  def lowest_common_ancestor(%__MODULE__{graph: g}, u, v),
+    do: Traversal.lowest_common_ancestor(g, u, v)
+
   # ── Internal ──────────────────────────────────────────────────────────
 
   # Longest-path relaxation for one source vertex `u` in critical_path/1.
