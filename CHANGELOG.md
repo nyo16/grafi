@@ -6,6 +6,8 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 - **Personalized PageRank:** `Grafi.personalized_pagerank/3` (single seed or weighted `%{vertex => weight}` map) and `:personalization` option on `Grafi.pagerank/2`, accelerated via Rust NIF (`nif_personalized_pagerank/4`) with a pure-Elixir fallback.
 - **Recommendations & similarity:** `Grafi.cosine_similarity/3`, `Grafi.cosine_distance/3`, 2-hop sparse `Grafi.top_k_similar/4` (`:cosine`, `:jaccard`, `:adamic_adar`, `:resource_allocation`), and `Grafi.top_k_nearest/4` (ascending cosine distance) in `Grafi.Algo.LinkPrediction`.

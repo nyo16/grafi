@@ -84,7 +84,7 @@ Add `grafi` to your `mix.exs`:
 ```elixir
 def deps do
   [
-    {:grafi, "~> 0.2.0"}
+    {:grafi, "~> 0.3.0"}
   ]
 end
 ```
@@ -92,7 +92,7 @@ end
 ### Native engines: Rust (default) and igraph (optional)
 
 Grafi has two native engines plus pure Elixir — the Rust NIF covers all 15
-igraph-parity operations plus 12 additional Rust-only algorithms:
+igraph-parity operations plus 14 additional Rust-only algorithms:
 
 1. **Rust NIF (precompiled, on by default).** On a released version from Hex,
    `mix compile` downloads the precompiled Rust library for your target from
