@@ -28,12 +28,14 @@
 
 mod apsp;
 mod betweenness;
+mod blossom;
 mod cliques;
 mod closeness;
 mod coloring;
 mod community;
 mod csr;
 mod dijkstra;
+mod dominators;
 mod eccentricity;
 mod embedding;
 mod fault;
@@ -45,6 +47,7 @@ mod paths_cycles;
 mod scc;
 mod spectral;
 mod topo;
+mod tsp;
 mod vf2;
 mod yen;
 
@@ -57,9 +60,9 @@ mod nif {
     use crate::csr::Graph;
     use crate::fault::Fault;
     use crate::{
-        apsp, betweenness, cliques, closeness, coloring, community, dijkstra, eccentricity,
-        embedding, flow_cut, harmonic, max_flow, pagerank, paths_cycles, scc, spectral, topo, vf2,
-        yen,
+        apsp, betweenness, blossom, cliques, closeness, coloring, community, dijkstra, dominators,
+        eccentricity, embedding, flow_cut, harmonic, max_flow, pagerank, paths_cycles, scc,
+        spectral, topo, tsp, vf2, yen,
     };
     use rustler::{Atom, Binary, Encoder, Env, Error, NifResult, OwnedBinary, Term};
 
@@ -802,6 +805,54 @@ mod nif {
             dst.copy_from_slice(&finite(val).to_ne_bytes());
         }
         Ok(owned.release(env))
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_dominators<'a>(
+        csr: Term<'a>,
+        start: Term<'a>,
+    ) -> NifResult<dominators::DominatorResult> {
+        let g = graph(csr)?;
+        let s_i: i64 = arg(start, "badarg_start")?;
+        let s = usize::try_from(s_i).map_err(|_| Fault::OUT_OF_BOUNDS)?;
+        Ok(dominators::dominators(&g, s)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_blossom(csr: Term<'_>) -> NifResult<Vec<(u32, u32)>> {
+        Ok(blossom::max_cardinality_matching(&graph(csr)?)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_tsp_2opt<'a>(
+        n_vertices: Term<'a>,
+        dists_bin: Term<'a>,
+        initial_tour: Term<'a>,
+        max_passes: Term<'a>,
+    ) -> NifResult<(Vec<u32>, f64)> {
+        let n_i: i64 = arg(n_vertices, "badarg_n_vertices")?;
+        let n = usize::try_from(n_i).map_err(|_| Fault("invalid_matrix"))?;
+        let bin = Binary::from_term(dists_bin).map_err(|_| Fault("badarg_dists"))?;
+        let words = match bin.as_slice().as_chunks::<8>() {
+            (w, []) => w,
+            _ => return Err(Fault("badarg_dists").into()),
+        };
+        let mut dists = Vec::with_capacity(words.len());
+        for &word in words {
+            let v = f64::from_ne_bytes(word);
+            if !v.is_finite() || v < 0.0 {
+                return Err(Fault("invalid_matrix").into());
+            }
+            dists.push(v);
+        }
+        let tour: Vec<u32> = arg(initial_tour, "badarg_tour")?;
+        let passes_i: i64 = arg(max_passes, "badarg_max_passes")?;
+        if passes_i < 0 {
+            return Err(Fault("invalid_max_passes").into());
+        }
+        let passes = usize::try_from(passes_i).unwrap_or(usize::MAX);
+        let (best_tour, cost) = tsp::two_opt(n, &dists, &tour, passes)?;
+        Ok((best_tour, finite(cost)))
     }
 
     rustler::init!("Elixir.Grafi.NIF.Rust");

@@ -104,14 +104,18 @@ defmodule Grafi do
   """
 
   alias Grafi.Algo.{
+    Approximation,
     APSP,
     Coloring,
     Community,
     Connectivity,
+    Dominators,
     Embedding,
+    Eulerian,
     Isomorphism,
     LinkPrediction,
     MaxFlow,
+    Ops,
     Paths
   }
 
@@ -191,6 +195,25 @@ defmodule Grafi do
   defdelegate k_hop_neighbors(g, vertex, k, opts \\ []), to: Graph
   @spec ego_graph(Graph.t(), vertex(), keyword()) :: Graph.t()
   defdelegate ego_graph(g, vertex, opts \\ []), to: Graph
+
+  # ── Graph operations & algebra ────────────────────────────────────────
+
+  @spec union(Graph.t(), Graph.t()) :: Graph.t()
+  defdelegate union(g1, g2), to: Ops
+  @spec disjoint_union(Graph.t(), Graph.t()) :: Graph.t()
+  defdelegate disjoint_union(g1, g2), to: Ops
+  @spec compose(Graph.t(), Graph.t()) :: Graph.t()
+  defdelegate compose(g1, g2), to: Ops
+  @spec intersection(Graph.t(), Graph.t()) :: Graph.t()
+  defdelegate intersection(g1, g2), to: Ops
+  @spec difference(Graph.t(), Graph.t()) :: Graph.t()
+  defdelegate difference(g1, g2), to: Ops
+  @spec complement(Graph.t()) :: Graph.t()
+  defdelegate complement(g), to: Ops
+  @spec contract_vertices(Graph.t(), vertex(), vertex(), keyword()) :: Graph.t()
+  defdelegate contract_vertices(g, u, v, opts \\ []), to: Ops
+  @spec line_graph(Graph.t()) :: Graph.t()
+  defdelegate line_graph(g), to: Ops
 
   # ── Generators ────────────────────────────────────────────────────────
 
@@ -509,6 +532,48 @@ defmodule Grafi do
   defdelegate center(g, opts \\ []), to: Grafi.Algo.Metrics
   @spec periphery(Graph.t(), keyword()) :: [vertex()]
   defdelegate periphery(g, opts \\ []), to: Grafi.Algo.Metrics
+  @spec degree_assortativity(Graph.t()) :: float()
+  defdelegate degree_assortativity(g), to: Grafi.Algo.Metrics
+  @spec attribute_assortativity(Graph.t(), (vertex() -> any()) | nil) :: float()
+  defdelegate attribute_assortativity(g, attr_fn \\ nil), to: Grafi.Algo.Metrics
+  @spec reciprocity(Graph.t()) :: float()
+  defdelegate reciprocity(g), to: Grafi.Algo.Metrics
+
+  @spec average_shortest_path_length(Graph.t(), keyword()) ::
+          {:ok, float()} | {:error, :too_few_vertices | :disconnected}
+  defdelegate average_shortest_path_length(g, opts \\ []), to: Grafi.Algo.Metrics
+
+  @spec global_efficiency(Graph.t(), keyword()) :: float()
+  defdelegate global_efficiency(g, opts \\ []), to: Grafi.Algo.Metrics
+  @spec rich_club_coefficient(Graph.t()) :: %{non_neg_integer() => float()}
+  defdelegate rich_club_coefficient(g), to: Grafi.Algo.Metrics
+
+  # ── Dominators & Eulerian ─────────────────────────────────────────────
+
+  @spec immediate_dominators(Graph.t(), vertex(), keyword()) ::
+          {:ok, %{vertex() => vertex()}} | {:error, :no_such_vertex | :nif_not_available}
+  defdelegate immediate_dominators(g, start, opts \\ []), to: Dominators
+
+  @spec dominance_frontiers(Graph.t(), vertex(), keyword()) ::
+          {:ok, %{vertex() => MapSet.t()}} | {:error, :no_such_vertex | :nif_not_available}
+  defdelegate dominance_frontiers(g, start, opts \\ []), to: Dominators
+
+  @spec eulerian?(Graph.t()) :: boolean()
+  defdelegate eulerian?(g), to: Eulerian
+  @spec semi_eulerian?(Graph.t()) :: boolean()
+  defdelegate semi_eulerian?(g), to: Eulerian
+
+  @spec eulerian_circuit(Graph.t(), keyword()) ::
+          {:ok, [{vertex(), vertex()}]} | {:error, :not_eulerian | :no_such_vertex}
+  defdelegate eulerian_circuit(g, opts \\ []), to: Eulerian
+
+  @spec eulerian_path(Graph.t(), keyword()) ::
+          {:ok, [{vertex(), vertex()}]} | {:error, :no_eulerian_path | :no_such_vertex}
+  defdelegate eulerian_path(g, opts \\ []), to: Eulerian
+
+  @spec eulerize(Graph.t()) ::
+          {:ok, Graph.t()} | {:error, :directed_unsupported | :disconnected | :negative_weight}
+  defdelegate eulerize(g), to: Eulerian
 
   # ── Connectivity ──────────────────────────────────────────────────────
 
@@ -671,6 +736,32 @@ defmodule Grafi do
           {:ok, %{matching: %{vertex() => vertex()}, weight: number()}}
           | {:error, :not_bipartite}
   defdelegate weighted_bipartite_matching(g, left_side, opts \\ []), to: Grafi.Algo.Matching
+
+  @doc "Maximum cardinality matching on a general undirected graph (Edmonds' Blossom)."
+  @spec max_cardinality_matching(Graph.t(), keyword()) ::
+          {:ok, %{matching: %{vertex() => vertex()}, size: non_neg_integer()}}
+          | {:error, :directed_unsupported | :nif_not_available}
+  defdelegate max_cardinality_matching(g, opts \\ []), to: Grafi.Algo.Matching
+
+  # ── Approximations ────────────────────────────────────────────────────
+
+  @doc "2-approximation minimum-weight Steiner tree spanning `terminals`."
+  @spec steiner_tree(Graph.t(), [vertex()] | MapSet.t(), keyword()) ::
+          {:ok, %{tree: Graph.t(), weight: float()}}
+          | {:error, :directed_unsupported | :no_such_vertex | :disconnected | :negative_weight}
+  defdelegate steiner_tree(g, terminals, opts \\ []), to: Approximation
+
+  @doc "Approximate shortest Travelling Salesperson tour (MST preorder + 2-opt)."
+  @spec tsp(Graph.t(), keyword()) ::
+          {:ok, %{tour: [vertex()], cost: float()}}
+          | {:error,
+             :directed_unsupported
+             | :too_few_vertices
+             | :disconnected
+             | :no_such_vertex
+             | :negative_weight
+             | :nif_not_available}
+  defdelegate tsp(g, opts \\ []), to: Approximation
 
   # ── Isomorphism ───────────────────────────────────────────────────────
 

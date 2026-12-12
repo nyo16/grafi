@@ -24,7 +24,7 @@ defmodule Grafi.Algo.Matching do
   rejects the graph.
   """
 
-  alias Grafi.{Args, Graph}
+  alias Grafi.{Args, Graph, NIF}
 
   # Sentinel "infinity" used to pad rectangular cost matrices in
   # `hungarian/2` and to represent missing edges in
@@ -536,5 +536,261 @@ defmodule Grafi.Algo.Matching do
         reduce: %{} do
       acc -> Map.update(acc, r, e.weight, &pick.(&1, e.weight))
     end
+  end
+
+  # ── General (non-bipartite) maximum cardinality matching (Blossom) ───
+
+  @doc """
+  Maximum cardinality matching on an arbitrary (possibly non-bipartite)
+  undirected graph via Edmonds' Blossom algorithm.
+
+  Self-loops are ignored; parallel edges count as a single adjacency.
+
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  Returns `{:ok, %{matching: %{u => v, v => u, ...}, size: non_neg_integer()}}`
+  (every matched vertex maps to its partner; `size` is the number of matched
+  edges) or `{:error, :directed_unsupported | :nif_not_available}`.
+
+  ## Examples
+
+      iex> g = Grafi.cycle_graph(5, type: :undirected) |> Grafi.add_edge(0, 5)
+      iex> {:ok, %{size: s}} = Grafi.Algo.Matching.max_cardinality_matching(g)
+      iex> s
+      3
+  """
+  @spec max_cardinality_matching(Graph.t(), keyword()) ::
+          {:ok, %{matching: %{any() => any()}, size: non_neg_integer()}}
+          | {:error, :directed_unsupported | :nif_not_available}
+  def max_cardinality_matching(g, opts \\ [])
+
+  def max_cardinality_matching(%Graph{type: :directed}, opts) do
+    _ = Keyword.validate!(opts, engine: :auto)
+    {:error, :directed_unsupported}
+  end
+
+  def max_cardinality_matching(%Graph{type: :undirected} = g, opts) do
+    opts = Keyword.validate!(opts, engine: :auto)
+
+    if Graph.num_vertices(g) < 2 do
+      {:ok, %{matching: %{}, size: 0}}
+    else
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, mod} ->
+          blossom_nif(mod, g)
+
+        :elixir ->
+          {:ok, blossom_elixir(g)}
+
+        {:error, :nif_not_available} = err ->
+          err
+      end
+    end
+  end
+
+  defp blossom_nif(mod, g) do
+    {_idx, csr} = Graph.to_csr(g)
+    idx_to_v = csr.vertices
+
+    case mod.nif_blossom(csr) do
+      {:error, :directed_unsupported} ->
+        {:error, :directed_unsupported}
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      pairs ->
+        matching =
+          Enum.reduce(pairs, %{}, fn {u_i, v_i}, acc ->
+            u = elem(idx_to_v, u_i)
+            v = elem(idx_to_v, v_i)
+            acc |> Map.put(u, v) |> Map.put(v, u)
+          end)
+
+        {:ok, %{matching: matching, size: length(pairs)}}
+    end
+  end
+
+  defp blossom_elixir(g) do
+    vs = Graph.vertices(g) |> Enum.sort()
+
+    adj =
+      Map.new(vs, fn v ->
+        nbrs =
+          g
+          |> Graph.out_neighbors(v)
+          |> Enum.reject(&(&1 === v))
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        {v, nbrs}
+      end)
+
+    # Greedy warm start
+    mate =
+      Enum.reduce(vs, %{}, fn u, m ->
+        if Map.has_key?(m, u) do
+          m
+        else
+          case Enum.find(Map.fetch!(adj, u), &(not Map.has_key?(m, &1))) do
+            nil -> m
+            v -> m |> Map.put(u, v) |> Map.put(v, u)
+          end
+        end
+      end)
+
+    mate =
+      Enum.reduce(vs, mate, fn root, m ->
+        if Map.has_key?(m, root) do
+          m
+        else
+          case blossom_find_path(root, vs, adj, m) do
+            nil -> m
+            {target, parent} -> blossom_augment(target, parent, m)
+          end
+        end
+      end)
+
+    %{matching: mate, size: div(map_size(mate), 2)}
+  end
+
+  defp blossom_find_path(root, vs, adj, mate) do
+    base = Map.new(vs, &{&1, &1})
+    used = MapSet.new([root])
+    q = :queue.in(root, :queue.new())
+    blossom_bfs(q, root, vs, adj, mate, %{}, base, used)
+  end
+
+  defp blossom_bfs(q, root, vs, adj, mate, parent, base, used) do
+    case :queue.out(q) do
+      {:empty, _} ->
+        nil
+
+      {{:value, v}, q} ->
+        case blossom_scan_nbrs(Map.fetch!(adj, v), v, root, vs, mate, parent, base, used, q) do
+          {:found, target, parent2} ->
+            {target, parent2}
+
+          {:cont, parent2, base2, used2, q2} ->
+            blossom_bfs(q2, root, vs, adj, mate, parent2, base2, used2)
+        end
+    end
+  end
+
+  defp blossom_scan_nbrs([], _v, _root, _vs, _mate, parent, base, used, q),
+    do: {:cont, parent, base, used, q}
+
+  defp blossom_scan_nbrs([to | rest], v, root, vs, mate, parent, base, used, q) do
+    bv = Map.fetch!(base, v)
+    bto = Map.fetch!(base, to)
+
+    cond do
+      bv === bto or Map.get(mate, v) === to ->
+        blossom_scan_nbrs(rest, v, root, vs, mate, parent, base, used, q)
+
+      to === root or (Map.has_key?(mate, to) and Map.has_key?(parent, Map.fetch!(mate, to))) ->
+        cur_base = blossom_lca(v, to, mate, parent, base)
+        {parent, in_b} = blossom_mark_path(v, cur_base, to, mate, parent, base, MapSet.new())
+        {parent, in_b} = blossom_mark_path(to, cur_base, v, mate, parent, base, in_b)
+        {base, used, q} = blossom_contract(vs, cur_base, in_b, base, used, q)
+        blossom_scan_nbrs(rest, v, root, vs, mate, parent, base, used, q)
+
+      not Map.has_key?(parent, to) ->
+        parent = Map.put(parent, to, v)
+
+        case Map.fetch(mate, to) do
+          :error ->
+            {:found, to, parent}
+
+          {:ok, m} ->
+            blossom_scan_nbrs(
+              rest,
+              v,
+              root,
+              vs,
+              mate,
+              parent,
+              base,
+              MapSet.put(used, m),
+              :queue.in(m, q)
+            )
+        end
+
+      true ->
+        blossom_scan_nbrs(rest, v, root, vs, mate, parent, base, used, q)
+    end
+  end
+
+  defp blossom_lca(a, b, mate, parent, base) do
+    anc_a = collect_lca_chain(a, mate, parent, base, MapSet.new())
+    find_first_in_chain(b, mate, parent, base, anc_a)
+  end
+
+  defp collect_lca_chain(a, mate, parent, base, set) do
+    ba = Map.fetch!(base, a)
+    set = MapSet.put(set, ba)
+
+    case Map.fetch(mate, ba) do
+      :error ->
+        set
+
+      {:ok, ma} ->
+        case Map.fetch(parent, ma) do
+          :error -> set
+          {:ok, p} -> collect_lca_chain(p, mate, parent, base, set)
+        end
+    end
+  end
+
+  defp find_first_in_chain(b, mate, parent, base, anc_a) do
+    bb = Map.fetch!(base, b)
+
+    if MapSet.member?(anc_a, bb) do
+      bb
+    else
+      mb = Map.fetch!(mate, bb)
+      find_first_in_chain(Map.fetch!(parent, mb), mate, parent, base, anc_a)
+    end
+  end
+
+  defp blossom_mark_path(v, b, children, mate, parent, base, in_b) do
+    bv = Map.fetch!(base, v)
+
+    if bv === b do
+      {parent, in_b}
+    else
+      mv = Map.fetch!(mate, v)
+      bmv = Map.fetch!(base, mv)
+      in_b = in_b |> MapSet.put(bv) |> MapSet.put(bmv)
+      parent = Map.put(parent, v, children)
+      blossom_mark_path(Map.fetch!(parent, mv), b, mv, mate, parent, base, in_b)
+    end
+  end
+
+  defp blossom_contract(vs, cur_base, in_b, base, used, q) do
+    Enum.reduce(vs, {base, used, q}, fn i, {b_acc, u_acc, q_acc} ->
+      if MapSet.member?(in_b, Map.fetch!(b_acc, i)) do
+        b_acc = Map.put(b_acc, i, cur_base)
+
+        if MapSet.member?(u_acc, i) do
+          {b_acc, u_acc, q_acc}
+        else
+          {b_acc, MapSet.put(u_acc, i), :queue.in(i, q_acc)}
+        end
+      else
+        {b_acc, u_acc, q_acc}
+      end
+    end)
+  end
+
+  defp blossom_augment(nil, _parent, mate), do: mate
+
+  defp blossom_augment(v, parent, mate) do
+    pv = Map.get(parent, v)
+    ppv = if pv != nil, do: Map.get(mate, pv), else: nil
+    mate = if pv != nil, do: mate |> Map.put(v, pv) |> Map.put(pv, v), else: mate
+    blossom_augment(ppv, parent, mate)
   end
 end
