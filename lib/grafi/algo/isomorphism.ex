@@ -97,7 +97,7 @@ defmodule Grafi.Algo.Isomorphism do
   @refine_rounds_per_bit 2
   # Every public function's options; `:timeout` has no default, since its
   # absence selects the `vf2_timeout` config.
-  @options [:timeout, engine: :auto]
+  @options [:timeout, engine: :auto, node_match: nil, edge_match: nil]
 
   # ── Public API ────────────────────────────────────────────────────────
 
@@ -148,7 +148,7 @@ defmodule Grafi.Algo.Isomorphism do
           opts,
           timeout,
           fn nif, t -> unwrap_ok(nif2(&nif.nif_isomorphic_vf2/3, g1, g2, t)) end,
-          fn deadline -> elixir_isomorphic?(g1, g2, deadline) end
+          fn deadline -> elixir_isomorphic?(g1, g2, deadline, opts) end
         )
         |> boolean!(timeout)
     end
@@ -187,7 +187,7 @@ defmodule Grafi.Algo.Isomorphism do
           opts,
           timeout,
           fn nif, t -> unwrap_ok(nif2(&nif.nif_subisomorphic_vf2/3, graph, pattern, t)) end,
-          fn deadline -> find_one_subiso(graph, pattern, deadline) != nil end
+          fn deadline -> find_one_subiso(graph, pattern, deadline, opts) != nil end
         )
         |> boolean!(timeout)
     end
@@ -227,7 +227,7 @@ defmodule Grafi.Algo.Isomorphism do
           opts,
           timeout,
           fn nif, t -> nif_isomorphism(nif, g1, g2, t) end,
-          fn deadline -> elixir_isomorphism(g1, g2, deadline) end
+          fn deadline -> elixir_isomorphism(g1, g2, deadline, opts) end
         )
     end
   end
@@ -260,7 +260,7 @@ defmodule Grafi.Algo.Isomorphism do
           timeout,
           fn nif, t -> nif_subgraph_isomorphism(nif, graph, pattern, t) end,
           fn deadline ->
-            case find_one_subiso(graph, pattern, deadline) do
+            case find_one_subiso(graph, pattern, deadline, opts) do
               nil -> {:error, :no_isomorphism}
               mapping -> {:ok, mapping}
             end
@@ -300,7 +300,9 @@ defmodule Grafi.Algo.Isomorphism do
           opts,
           timeout,
           fn nif, t -> nif2(&nif.nif_count_subisomorphisms_vf2/3, graph, pattern, t) end,
-          fn deadline -> {:ok, elixir_count_subgraph_isomorphisms(graph, pattern, deadline)} end
+          fn deadline ->
+            {:ok, elixir_count_subgraph_isomorphisms(graph, pattern, deadline, opts)}
+          end
         )
     end
   end
@@ -310,9 +312,27 @@ defmodule Grafi.Algo.Isomorphism do
   # Runs every argument check before the early returns, so invalid options
   # raise on every input. Returns the resolved timeout.
   defp validate!(g1, g2, opts) do
-    Args.engine!(opts)
+    engine = Args.engine!(opts)
     same_kind!(g1, g2)
+    validate_predicates!(opts[:node_match], opts[:edge_match], engine)
     resolve_timeout(opts, Application.get_env(:grafi, :vf2_timeout, @default_vf2_timeout))
+  end
+
+  defp validate_predicates!(node_match, edge_match, engine) do
+    unless node_match == nil or is_function(node_match, 2) or is_function(node_match, 4) do
+      raise ArgumentError,
+            "expected :node_match to be a 2- or 4-arity function or nil, got: #{inspect(node_match)}"
+    end
+
+    unless edge_match == nil or is_function(edge_match, 2) do
+      raise ArgumentError,
+            "expected :edge_match to be a 2-arity function or nil, got: #{inspect(edge_match)}"
+    end
+
+    if (node_match != nil or edge_match != nil) and engine in [:nif, :rust, :igraph] do
+      raise ArgumentError,
+            ":node_match and :edge_match predicates are only supported with engine: :auto or :elixir"
+    end
   end
 
   defp same_kind!(%Graph{type: a}, %Graph{type: b}) when a == b, do: :ok
@@ -346,10 +366,14 @@ defmodule Grafi.Algo.Isomorphism do
   # module and the NIF's timeout argument (0 = none); `elixir_fun` receives an
   # absolute monotonic deadline.
   defp dispatch(host, opts, timeout, nif_fun, elixir_fun) do
-    case NIF.engine(host, opts, prefer: :nif) do
-      {:native, nif} -> nif_fun.(nif, if(timeout == :infinity, do: 0, else: timeout))
-      :elixir -> run_elixir(timeout, elixir_fun)
-      {:error, _} = error -> error
+    if opts[:node_match] != nil or opts[:edge_match] != nil do
+      run_elixir(timeout, elixir_fun)
+    else
+      case NIF.engine(host, opts, prefer: :nif) do
+        {:native, nif} -> nif_fun.(nif, if(timeout == :infinity, do: 0, else: timeout))
+        :elixir -> run_elixir(timeout, elixir_fun)
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -449,24 +473,26 @@ defmodule Grafi.Algo.Isomorphism do
   # and per search step, so a timeout also bounds the preprocessing.
   # `used` (host vertices already in the mapping) is a plain map `%{h => true}`.
 
-  defp elixir_isomorphic?(g1, g2, deadline), do: find_one(g1, g2, true, deadline) != nil
+  defp elixir_isomorphic?(g1, g2, deadline, opts),
+    do: find_one(g1, g2, true, deadline, opts, true) != nil
 
-  defp elixir_isomorphism(g1, g2, deadline) do
-    case find_one(g1, g2, true, deadline) do
+  defp elixir_isomorphism(g1, g2, deadline, opts) do
+    case find_one(g1, g2, true, deadline, opts, true) do
       nil -> {:error, :no_isomorphism}
       mapping -> {:ok, mapping}
     end
   end
 
-  defp find_one_subiso(graph, pattern, deadline), do: find_one(pattern, graph, false, deadline)
+  defp find_one_subiso(graph, pattern, deadline, opts),
+    do: find_one(pattern, graph, false, deadline, opts, false)
 
-  defp elixir_count_subgraph_isomorphisms(graph, pattern, deadline) do
-    {:ok, steps, ctx} = prepare(pattern, graph, false, deadline)
+  defp elixir_count_subgraph_isomorphisms(graph, pattern, deadline, opts) do
+    {:ok, steps, ctx} = prepare(pattern, graph, false, deadline, opts, false)
     backtrack_count(steps, %{}, %{}, ctx)
   end
 
-  defp find_one(pattern, host, strict?, deadline) do
-    case prepare(pattern, host, strict?, deadline) do
+  defp find_one(pattern, host, strict?, deadline, opts, first_is_pat?) do
+    case prepare(pattern, host, strict?, deadline, opts, first_is_pat?) do
       {:ok, steps, ctx} -> backtrack_one(steps, %{}, %{}, ctx)
       :mismatch -> nil
     end
@@ -474,19 +500,24 @@ defmodule Grafi.Algo.Isomorphism do
 
   # Returns `{:ok, steps, ctx}`, or `:mismatch` when the colour classes
   # already rule out an isomorphism.
-  defp prepare(pattern, host, strict?, deadline) do
+  defp prepare(pattern, host, strict?, deadline, opts, first_is_pat?) do
     pat_adj = adjacency(pattern, deadline)
     host_adj = adjacency(host, deadline)
     dir? = pattern.type == :directed
 
     with {:ok, pat_key, host_key} <- keys(pat_adj, host_adj, dir?, strict?, deadline) do
       ctx = %{
+        pattern: pattern,
+        host: host,
         host_vs: Graph.vertices(host),
         host_adj: host_adj,
         host_key: host_key,
         host_class: if(strict?, do: Enum.group_by(host_key, &elem(&1, 1), &elem(&1, 0))),
         strict?: strict?,
-        deadline: deadline
+        deadline: deadline,
+        node_match: opts[:node_match],
+        edge_match: opts[:edge_match],
+        first_is_pat?: first_is_pat?
       }
 
       {:ok, search_order(pat_adj, pat_key, dir?), ctx}
@@ -624,14 +655,49 @@ defmodule Grafi.Algo.Isomorphism do
     if dir == :out, do: out, else: in_
   end
 
-  defp feasible?({_v, _parent, back_out, back_in, loop?, key}, h, mapping, used, ctx) do
+  defp feasible?({v, _parent, back_out, back_in, loop?, key}, h, mapping, used, ctx) do
     {h_out, h_in} = Map.fetch!(ctx.host_adj, h)
 
     not is_map_key(used, h) and
       key_fits?(Map.fetch!(ctx.host_key, h), key, ctx.strict?) and
       (not loop? or MapSet.member?(h_out, h)) and
       Enum.all?(back_out, &MapSet.member?(h_out, Map.fetch!(mapping, &1))) and
-      Enum.all?(back_in, &MapSet.member?(h_in, Map.fetch!(mapping, &1)))
+      Enum.all?(back_in, &MapSet.member?(h_in, Map.fetch!(mapping, &1))) and
+      node_fits?(v, h, ctx) and
+      edges_fit?(v, h, back_out, back_in, loop?, mapping, ctx)
+  end
+
+  defp node_fits?(_v, _h, %{node_match: nil}), do: true
+
+  defp node_fits?(v, h, %{
+         node_match: fun,
+         pattern: pat,
+         host: host,
+         first_is_pat?: first_is_pat?
+       }) do
+    lp = Graph.label(pat, v)
+    lh = Graph.label(host, h)
+
+    case {first_is_pat?, is_function(fun, 2)} do
+      {true, true} -> fun.(lp, lh)
+      {false, true} -> fun.(lh, lp)
+      {true, false} -> fun.(v, lp, h, lh)
+      {false, false} -> fun.(h, lh, v, lp)
+    end
+  end
+
+  defp edges_fit?(_v, _h, _back_out, _back_in, _loop?, _mapping, %{edge_match: nil}), do: true
+
+  defp edges_fit?(v, h, back_out, back_in, loop?, mapping, ctx) do
+    check_pair = fn p_from, p_to, h_from, h_to ->
+      pe = Graph.edges_between(ctx.pattern, p_from, p_to)
+      he = Graph.edges_between(ctx.host, h_from, h_to)
+      if ctx.first_is_pat?, do: ctx.edge_match.(pe, he), else: ctx.edge_match.(he, pe)
+    end
+
+    (not loop? or check_pair.(v, v, h, h)) and
+      Enum.all?(back_out, fn u -> check_pair.(v, u, h, Map.fetch!(mapping, u)) end) and
+      Enum.all?(back_in, fn u -> check_pair.(u, v, Map.fetch!(mapping, u), h) end)
   end
 
   # Full isomorphism: colours must be equal. Sub-isomorphism: the host

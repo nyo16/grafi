@@ -443,4 +443,19 @@ defmodule Grafi.NIF.Rust do
   # Packed native-endian f64 binary of length n_vertices * dim * 8 (FastRP).
   def nif_fast_rp(_csr_map, _dim, _iteration_weights, _normalization_strength, _weighted?, _seed),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {[{v, idom}], [{v, [frontier]}]} immediate dominators & dominance frontiers.
+  def nif_dominators(_csr_map, _start),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [{u, v}] maximum cardinality matching on a general undirected graph (Edmonds' Blossom).
+  def nif_blossom(_csr_map),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {[idx], cost} 2-opt local search over a packed native-endian f64 n*n distance matrix.
+  def nif_tsp_2opt(_n_vertices, _dists_bin, _initial_tour, _max_passes),
+    do: :erlang.nif_error(:nif_not_loaded)
 end
