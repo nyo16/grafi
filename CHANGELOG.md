@@ -6,6 +6,8 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Changed / Breaking
 - **Precompiled Rust NIF on by default.** A default install of a released
   version now downloads a checksum-verified Rust NIF artefact from GitHub at
