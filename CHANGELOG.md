@@ -6,6 +6,8 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 - **Path & cycle enumeration (Rust NIF + Elixir):** `Grafi.simple_cycles/2` (iterative Johnson's algorithm & undirected canonical DFS, bounded by `:max_length` / `:max_results`), `Grafi.cycle_basis/2` (Paton's fundamental cycle basis), and `Grafi.all_simple_paths/4` (bounded by `:cutoff` / `:max_results`).
 - **Min-cost flow, global min-cut & edge centrality (Rust NIF + Elixir):** `Grafi.min_cost_max_flow/4` (Successive Shortest Augmenting Path with Johnson potentials + SPFA negative-cost support and negative-cycle detection), `Grafi.stoer_wagner/2` (global undirected min-cut), and `Grafi.edge_betweenness/2` (Brandes edge betweenness).
