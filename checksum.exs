@@ -1,6 +1,6 @@
 %{
-  "grafi-nif-2.17-aarch64-apple-darwin-0.3.0.tar.gz" => "sha256:a0a3984a6577cbf53c7f2845247d0aeb232212fd8346faea9ecc99da57c1addb",
-  "grafi-nif-2.17-aarch64-linux-gnu-0.3.0.tar.gz" => "sha256:bc936cec4ea9806b868ca37cd33c8c78d9e3d798417792d24960857e0ceeee12",
-  "grafi-nif-2.17-x86_64-apple-darwin-0.3.0.tar.gz" => "sha256:40f6bbccb6a034dab55dd3bd16ef01a785c1f3f185c3bd75917551b48a539bcc",
-  "grafi-nif-2.17-x86_64-linux-gnu-0.3.0.tar.gz" => "sha256:cfa21459028fdd957e680b42a36d904ec003ea6abda262c07e713c5589fa05a5",
+  "grafi-nif-2.17-aarch64-apple-darwin-0.4.0.tar.gz" => "sha256:d19c93286267539ca75dd789bdb0494bcc5a02e11c052b5b0d58b2813a24628e",
+  "grafi-nif-2.17-aarch64-linux-gnu-0.4.0.tar.gz" => "sha256:db187eb3422fc4ad74ac7e4b6162e55f3bae3fc4b594d0cbe897d709b856579a",
+  "grafi-nif-2.17-x86_64-apple-darwin-0.4.0.tar.gz" => "sha256:4928397df1d7b1d85e3e3a15d95361e01a1f3150a9bb6dc903646337a582cf4b",
+  "grafi-nif-2.17-x86_64-linux-gnu-0.4.0.tar.gz" => "sha256:421ccd10f6321f41f90cb6c7d6920fd53041088ecd136bdfb8cd031d0abbaf0a",
 }
