@@ -67,7 +67,10 @@ IO.puts("\n4. Blast radius if :clean_orders fails (#{length(impacted)} downstrea
 IO.puts("   #{Enum.join(impacted, ", ")}")
 
 local_ego = Grafi.ego_graph(g, :join_sales, radius: 1, direction: :both)
-IO.puts("   Immediate neighborhood of :join_sales: #{Enum.join(Enum.sort(Grafi.vertices(local_ego)), ", ")}")
+
+IO.puts(
+  "   Immediate neighborhood of :join_sales: #{Enum.join(Enum.sort(Grafi.vertices(local_ego)), ", ")}"
+)
 
 # 5. Sugiyama layout + Mermaid export
 {:ok, coords} = Grafi.Layout.sugiyama(g)

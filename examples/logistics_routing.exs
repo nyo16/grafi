@@ -59,7 +59,10 @@ cap_net = Grafi.new(type: :directed) |> Grafi.add_edges(cap_edges)
 
 IO.puts("\n2. Throughput capacity Athens -> Vienna (Dinic max-flow & min-cut):")
 IO.puts("   Max throughput: #{max_gbps} Gbps (min-cut = #{cut_gbps} Gbps)")
-IO.puts("   Saturated bottleneck links: #{Enum.map_join(bottlenecks, ", ", fn {u, v} -> "#{u}->#{v}" end)}")
+
+IO.puts(
+  "   Saturated bottleneck links: #{Enum.map_join(bottlenecks, ", ", fn {u, v} -> "#{u}->#{v}" end)}"
+)
 
 # 3. Single points of failure (bridges & articulation points)
 spof_links = Grafi.bridges(net)
@@ -78,5 +81,7 @@ top_hubs =
 IO.puts("\n4. Top transit hubs (weighted betweenness centrality):")
 
 for {hub, score} <- top_hubs do
-  IO.puts("   #{String.pad_trailing(Atom.to_string(hub), 16)} betweenness=#{:io_lib.format("~.4f", [score])}")
+  IO.puts(
+    "   #{String.pad_trailing(Atom.to_string(hub), 16)} betweenness=#{:io_lib.format("~.4f", [score])}"
+  )
 end

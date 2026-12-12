@@ -6,6 +6,23 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+### Added
+- **Path & cycle enumeration (Rust NIF + Elixir):** `Grafi.simple_cycles/2` (iterative Johnson's algorithm & undirected canonical DFS, bounded by `:max_length` / `:max_results`), `Grafi.cycle_basis/2` (Paton's fundamental cycle basis), and `Grafi.all_simple_paths/4` (bounded by `:cutoff` / `:max_results`).
+- **Min-cost flow, global min-cut & edge centrality (Rust NIF + Elixir):** `Grafi.min_cost_max_flow/4` (Successive Shortest Augmenting Path with Johnson potentials + SPFA negative-cost support and negative-cycle detection), `Grafi.stoer_wagner/2` (global undirected min-cut), and `Grafi.edge_betweenness/2` (Brandes edge betweenness).
+- **DAG completeness:** `ancestors/2`, `descendants/2`, `transitive_reduction/1`, `lowest_common_ancestor/3`, and `all_lowest_common_ancestors/3` on both `Grafi` (`Grafi.Algo.Traversal`) and `Grafi.DAG`.
+- **Graph coloring (Rust NIF + Elixir):** `Grafi.greedy_color/2` (`:dsatur`, `:largest_first`, `:smallest_last`, `:random`) and `Grafi.valid_coloring?/2` in `Grafi.Algo.Coloring`.
+- **Random walks & FastRP node embeddings (Rust NIF + Elixir):** `Grafi.random_walks/2` (unbiased & Node2Vec `(p, q)` biased), `Grafi.fast_rp/2` (Fast Random Projection dense node embeddings via zero-copy packed `f64` binary), and `embedding_similarity/2`, `embedding_distance/2`, `embedding_top_k/4` in `Grafi.Algo.Embedding`.
+- **Graph operations & algebra:** `union/2`, `disjoint_union/2`, `compose/2`, `intersection/2`, `difference/2`, `complement/1`, `contract_vertices/4`, and `line_graph/1` in `Grafi.Algo.Ops`.
+- **Dominators (Rust NIF + Elixir):** `Grafi.immediate_dominators/3` and `Grafi.dominance_frontiers/3` (iterative Cooper–Harvey–Kennedy) in `Grafi.Algo.Dominators`.
+- **Attributed VF2 isomorphism:** `:node_match` (2- or 4-arity) and `:edge_match` predicate support across all 5 functions in `Grafi.Algo.Isomorphism`.
+- **Network science metrics:** `degree_assortativity/1`, `attribute_assortativity/2`, `reciprocity/1`, `average_shortest_path_length/2`, `global_efficiency/2` (Rust-accelerated via `harmonic_centrality/2`), and `rich_club_coefficient/1` in `Grafi.Algo.Metrics`.
+- **Eulerian trails & circuits:** `eulerian?/1`, `semi_eulerian?/1`, `eulerian_circuit/2`, `eulerian_path/2` (iterative Hierholzer), and `eulerize/1` (Chinese Postman preprocessing) in `Grafi.Algo.Eulerian`.
+- **General graph matching & routing approximations (Rust NIF + Elixir):** `Grafi.max_cardinality_matching/2` (Edmonds' Blossom on non-bipartite undirected graphs), `Grafi.steiner_tree/3` (Kou–Markowsky–Berman 2-approximation), and `Grafi.tsp/2` (Johnson metric closure + MST preorder + Rust 2-opt local search).
+- **8 new real-world examples (`examples/`):** `aml_cycle_tracing.exs`, `microservice_resilience.exs`, `supply_chain_min_cost.exs`, `conflict_free_scheduling.exs`, `data_lineage_optimizer.exs`, `graph_ml_fastrp.exs`, `social_network_analysis.exs`, and `fleet_route_inspection.exs`.
+
+### Changed
+- Raised minimum supported runtime to **Elixir `~> 1.19` / OTP 28–29** in `mix.exs` and CI/CD workflows (dropped OTP 26, OTP 27, and Elixir 1.18).
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

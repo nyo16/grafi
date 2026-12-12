@@ -51,7 +51,9 @@ edges = [
 
 g = Grafi.new(type: :undirected) |> Grafi.add_edges(edges)
 
-IO.puts("Customer network: #{Grafi.num_vertices(g)} accounts, #{Grafi.num_edges(g)} weighted links\n")
+IO.puts(
+  "Customer network: #{Grafi.num_vertices(g)} accounts, #{Grafi.num_edges(g)} weighted links\n"
+)
 
 # 1. Multi-resolution Leiden sweep — pick resolution maximizing modularity Q
 IO.puts("1. Multi-resolution Leiden sweep (selecting best granularity via modularity):")
@@ -61,7 +63,11 @@ if Grafi.NIF.available?() do
     for res <- [0.5, 1.0, 1.5, 2.0] do
       {:ok, r} = Grafi.leiden(g, resolution: res)
       q = Grafi.modularity(g, r.membership)
-      IO.puts("   resolution=#{res} -> #{r.n_communities} segments, modularity Q=#{:io_lib.format("~.4f", [q])}")
+
+      IO.puts(
+        "   resolution=#{res} -> #{r.n_communities} segments, modularity Q=#{:io_lib.format("~.4f", [q])}"
+      )
+
       {res, q, r}
     end
 
@@ -70,7 +76,10 @@ if Grafi.NIF.available?() do
 
   for {cid, members} <- Enum.sort_by(best.communities, &elem(&1, 0)) do
     phi = Grafi.conductance(g, members)
-    IO.puts("     Segment #{cid} (phi=#{:io_lib.format("~.4f", [phi])}): #{Enum.join(Enum.sort(members), ", ")}")
+
+    IO.puts(
+      "     Segment #{cid} (phi=#{:io_lib.format("~.4f", [phi])}): #{Enum.join(Enum.sort(members), ", ")}"
+    )
   end
 else
   IO.puts("   (Leiden requires a native NIF; skipped)")
@@ -89,12 +98,19 @@ IO.puts("   Cross-segment bridge accounts: #{Enum.join(slpa.overlapping_vertices
 # 3. Core loyalists via k-core decomposition
 degen = Grafi.degeneracy(g)
 core = Grafi.k_core(g, degen)
-IO.puts("\n3. Core loyalist ring (degeneracy k=#{degen}): #{Enum.join(Enum.sort(Grafi.vertices(core)), ", ")}")
+
+IO.puts(
+  "\n3. Core loyalist ring (degeneracy k=#{degen}): #{Enum.join(Enum.sort(Grafi.vertices(core)), ", ")}"
+)
 
 # 4. Look-alike targeting using weighted cosine distance
 seed_customer = "e4"
-IO.puts("\n4. Closest look-alikes to \"#{seed_customer}\" (cosine distance, including direct neighbors):")
 
-for {other, dist} <- Grafi.top_k_nearest(g, seed_customer, 5, weighted: true, exclude_neighbors: false) do
+IO.puts(
+  "\n4. Closest look-alikes to \"#{seed_customer}\" (cosine distance, including direct neighbors):"
+)
+
+for {other, dist} <-
+      Grafi.top_k_nearest(g, seed_customer, 5, weighted: true, exclude_neighbors: false) do
   IO.puts("   #{String.pad_trailing(other, 12)} cos_dist=#{:io_lib.format("~.4f", [dist])}")
 end
