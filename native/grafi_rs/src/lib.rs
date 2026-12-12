@@ -18,6 +18,7 @@
     test,
     allow(
         dead_code,
+        unused_imports,
         clippy::unwrap_used,
         clippy::expect_used,
         clippy::indexing_slicing
@@ -548,6 +549,49 @@ mod nif {
     #[rustler::nif(schedule = "DirtyCpu")]
     fn nif_transitive_closure(csr: Term<'_>) -> NifResult<Vec<Vec<u32>>> {
         Ok(apsp::transitive_closure(&graph(csr)?)?)
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_personalized_pagerank<'a>(
+        csr: Term<'a>,
+        seeds: Term<'a>,
+        damping: Term<'a>,
+        max_iter: Term<'a>,
+    ) -> NifResult<Vec<f64>> {
+        let g = graph(csr)?;
+        g.require_non_negative_weights()?;
+        let seeds: Vec<(u32, f64)> = arg(seeds, "badarg_personalization")?;
+        let damping = float(damping, "badarg_damping")?;
+        if !damping.is_finite() || !(0.0..1.0).contains(&damping) {
+            return Err(Fault("invalid_damping").into());
+        }
+        if arg::<i32>(max_iter, "badarg_max_iter")? <= 0 {
+            return Err(Fault("invalid_max_iter").into());
+        }
+        Ok(scores(pagerank::personalized_pagerank(
+            &g, &seeds, damping,
+        )?))
+    }
+
+    #[rustler::nif(schedule = "DirtyCpu")]
+    fn nif_slpa<'a>(
+        csr: Term<'a>,
+        iterations: Term<'a>,
+        threshold: Term<'a>,
+        seed: Term<'a>,
+    ) -> NifResult<(Vec<Vec<u32>>, usize)> {
+        let g = graph(csr)?;
+        let iterations: i64 = arg(iterations, "badarg_iterations")?;
+        if iterations <= 0 {
+            return Err(Fault("invalid_iterations").into());
+        }
+        let threshold = float(threshold, "badarg_threshold")?;
+        if !threshold.is_finite() || threshold <= 0.0 || threshold > 1.0 {
+            return Err(Fault("invalid_threshold").into());
+        }
+        let seed: u64 = arg(seed, "badarg_seed")?;
+        let iters = usize::try_from(iterations).unwrap_or(usize::MAX);
+        Ok(community::slpa(&g, iters, threshold, seed)?)
     }
 
     rustler::init!("Elixir.Grafi.NIF.Rust");

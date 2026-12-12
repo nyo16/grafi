@@ -38,15 +38,17 @@ the etymological ancestor of the English word "graph." Returning the word to its
 
 | Category | Algorithm | Elixir | Rust NIF (default) | igraph NIF (optional) |
 |---|---|---|---|---|
-| **Traversal** | BFS, DFS (lazy streams) | ✅ | — | — |
+| **Traversal** | BFS, DFS (lazy streams), `k_hop_neighbors`, `ego_graph` | ✅ | — | — |
 | **Shortest path** | Dijkstra, Bellman-Ford, A* | ✅ | ✅ (Dijkstra) | ✅ (Dijkstra) |
-| **Centrality** | PageRank | ✅ | ✅ | ✅ (PRPACK) |
+| **Centrality** | PageRank, Personalized PageRank | ✅ | ✅ | ✅ (PageRank) |
 | | Betweenness (Brandes) | ✅ | ✅ | ✅ |
 | | Closeness | ✅ | ✅ | ✅ |
 | | Degree centrality | ✅ | — | — |
 | **Community** | Louvain (multi-level) | — | ✅ | ✅ |
 | | Leiden (modularity & CPM) | — | ✅ | ✅ |
 | | Label propagation | ✅ (simple) | ✅ | ✅ |
+| | SLPA (overlapping communities) | ✅ | ✅ | — |
+| | Modularity & conductance metrics | ✅ | — | — |
 | **Cycles** | Cycle detection | ✅ | — | — |
 | | Cycle finding | ✅ | — | — |
 | | SCC (Tarjan) | ✅ | ✅ | ✅ |
@@ -66,7 +68,7 @@ the etymological ancestor of the English word "graph." Returning the word to its
 | **All-pairs SP** | Floyd–Warshall, Johnson, transitive closure | ✅ | ✅ | — |
 | **K-shortest** | Yen's algorithm, bidirectional Dijkstra | ✅ | ✅ (Yen) | — |
 | **Centrality extras** | HITS, Katz, eigenvector, harmonic | ✅ | ✅ | — |
-| **Link prediction** | Jaccard, Adamic–Adar, resource allocation, preferential attachment | ✅ | — | — |
+| **Link prediction** | Jaccard, Adamic–Adar, resource allocation, preferential attachment, weighted Cosine similarity & distance, 2-hop `top_k_similar` & `top_k_nearest` | ✅ | — | — |
 | **Flows & matching** | Max-flow: Edmonds–Karp, Dinic; min s–t cut | ✅ | ✅ (Dinic & min-cut) | — |
 | | Hopcroft–Karp bipartite matching | ✅ | — | — |
 | | Hungarian (Jonker–Volgenant) assignment | ✅ | — | — |
@@ -195,6 +197,8 @@ Grafi.louvain(g)
 # Export to Graphviz
 Grafi.to_dot(g) |> File.write!("cities.dot")
 ```
+
+See [examples/README.md](examples/README.md) for runnable end-to-end scripts covering recommendations, e-commerce cart scoring, customer segmentation, fraud ring detection, DAG build/task scheduling, and resilient logistics routing.
 
 ## DAG (Directed Acyclic Graph)
 

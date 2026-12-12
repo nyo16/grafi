@@ -65,6 +65,89 @@ pub fn pagerank(g: &Graph, damping: f64) -> Result<Vec<f64>, Fault> {
     Ok(rank)
 }
 
+/// Personalized PageRank per vertex index with a sparse non-negative
+/// teleportation vector `seeds` (`(vertex_index, weight)` pairs with positive
+/// total weight). Dangling mass also teleports according to `seeds`, so ranks
+/// stay localized around the seeds and sum to 1.
+pub fn personalized_pagerank(
+    g: &Graph,
+    seeds: &[(u32, f64)],
+    damping: f64,
+) -> Result<Vec<f64>, Fault> {
+    let n = g.vertex_count();
+    if n == 0 || seeds.is_empty() {
+        return Err(Fault("invalid_personalization"));
+    }
+
+    let mut p = vec![0.0_f64; n];
+    let mut total = 0.0_f64;
+    for &(idx, w) in seeds {
+        let u = idx as usize;
+        if u >= n {
+            return Err(Fault::OUT_OF_BOUNDS);
+        }
+        if !w.is_finite() || w < 0.0 {
+            return Err(Fault("invalid_personalization"));
+        }
+        *p.at_mut(u)? += w;
+        total += w;
+    }
+    if !total.is_finite() || total <= 0.0 {
+        return Err(Fault("invalid_personalization"));
+    }
+
+    let mut nz_seeds: Vec<(usize, f64)> = Vec::new();
+    for (u, weight) in p.iter_mut().enumerate() {
+        if *weight > 0.0 {
+            *weight /= total;
+            nz_seeds.push((u, *weight));
+        }
+    }
+
+    let out = g.outgoing()?;
+    let (probability, dangling) = transitions(&out);
+
+    let mut rank = p;
+    let mut next = vec![0.0_f64; n];
+
+    for _ in 0..MAX_PASSES {
+        next.fill(0.0);
+        let mut row_start = 0;
+        for (u, &r) in rank.iter().enumerate() {
+            let targets = out.neighbors(u);
+            let row_end = row_start + targets.len();
+            let row = probability.get(row_start..row_end).ok_or(Fault::INTERNAL)?;
+            row_start = row_end;
+            if r == 0.0 {
+                continue;
+            }
+            let flow = damping * r;
+            for (&t, &prob) in targets.iter().zip(row) {
+                *next.at_mut(t as usize)? += flow * prob;
+            }
+        }
+
+        let mut dangling_mass = 0.0;
+        for &v in &dangling {
+            dangling_mass += *rank.at(v as usize)?;
+        }
+        let teleport = (1.0 - damping) + damping * dangling_mass;
+        for &(s, ps) in &nz_seeds {
+            *next.at_mut(s)? += teleport * ps;
+        }
+
+        let mut change = 0.0;
+        for (new, &old) in next.iter_mut().zip(&rank) {
+            change += (*new - old).abs();
+        }
+        std::mem::swap(&mut rank, &mut next);
+        if change < TOLERANCE {
+            break;
+        }
+    }
+    Ok(rank)
+}
+
 /// The transition probability of every arc, in row order, and the dangling
 /// vertices. A dangling vertex's arcs get probability 0.
 ///
@@ -158,6 +241,25 @@ mod tests {
         let edges = [(0, 1, 1.0), (1, 2, 1.0), (2, 0, 1.0), (0, 0, 3.0)];
         let ranks = pagerank(&graph(3, false, &edges), DAMPING).unwrap();
         assert_close(&ranks, &[38.0 / 63.0, 25.0 / 126.0, 25.0 / 126.0], 1e-9);
+    }
+
+    #[test]
+    fn personalized_uniform_matches_standard_and_localizes_around_seed() {
+        let g = graph(
+            5,
+            true,
+            &[(0, 1, 1.0), (1, 2, 1.0), (2, 0, 1.0), (3, 4, 1.0)],
+        );
+        let std_pr = pagerank(&g, DAMPING).unwrap();
+        let uni_seeds: Vec<(u32, f64)> = (0..5).map(|i| (i, 1.0)).collect();
+        let ppr_uni = personalized_pagerank(&g, &uni_seeds, DAMPING).unwrap();
+        assert_close(&ppr_uni, &std_pr, 1e-10);
+
+        // Seed only vertex 0: disconnected component {3, 4} gets 0 rank.
+        let ppr_0 = personalized_pagerank(&g, &[(0, 1.0)], DAMPING).unwrap();
+        assert!(ppr_0[0] > ppr_0[1] && ppr_0[1] > ppr_0[2]);
+        assert!((ppr_0[3]).abs() < 1e-12 && (ppr_0[4]).abs() < 1e-12);
+        assert!((ppr_0.iter().sum::<f64>() - 1.0).abs() < 1e-10);
     }
 
     #[test]

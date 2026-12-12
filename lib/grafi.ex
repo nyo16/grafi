@@ -176,6 +176,10 @@ defmodule Grafi do
   defdelegate subgraph(g, vs), to: Graph
   @spec transpose(Graph.t()) :: Graph.t()
   defdelegate transpose(g), to: Graph
+  @spec k_hop_neighbors(Graph.t(), vertex(), non_neg_integer(), keyword()) :: MapSet.t(vertex())
+  defdelegate k_hop_neighbors(g, vertex, k, opts \\ []), to: Graph
+  @spec ego_graph(Graph.t(), vertex(), keyword()) :: Graph.t()
+  defdelegate ego_graph(g, vertex, opts \\ []), to: Graph
 
   # ── Generators ────────────────────────────────────────────────────────
 
@@ -379,6 +383,10 @@ defmodule Grafi do
   @spec pagerank(Graph.t(), keyword()) :: scores()
   defdelegate pagerank(g, opts \\ []), to: Grafi.Algo.Centrality
 
+  @doc "Personalized PageRank (random walk with restart) biased toward `seeds`."
+  @spec personalized_pagerank(Graph.t(), any(), keyword()) :: scores()
+  defdelegate personalized_pagerank(g, seeds, opts \\ []), to: Grafi.Algo.Centrality
+
   @doc "Betweenness centrality for all vertices."
   @spec betweenness(Graph.t(), keyword()) :: scores()
   defdelegate betweenness(g, opts \\ []), to: Grafi.Algo.Centrality
@@ -416,6 +424,18 @@ defmodule Grafi do
   @doc "Pure-Elixir label propagation."
   @spec label_propagation_simple(Graph.t(), keyword()) :: Community.community_result()
   defdelegate label_propagation_simple(g, opts \\ []), to: Community
+
+  @doc "Overlapping community detection via SLPA (Rust NIF or pure Elixir)."
+  @spec slpa(Graph.t(), keyword()) :: {:ok, Community.overlapping_result()} | Community.error()
+  defdelegate slpa(g, opts \\ []), to: Community
+
+  @doc "Newman–Girvan modularity score of a vertex partition."
+  @spec modularity(Graph.t(), %{vertex() => any()} | [Enumerable.t()]) :: float()
+  defdelegate modularity(g, partition), to: Community
+
+  @doc "Cut-to-volume conductance of a vertex cluster."
+  @spec conductance(Graph.t(), Enumerable.t()) :: float()
+  defdelegate conductance(g, cluster), to: Community
 
   # ── Metrics ───────────────────────────────────────────────────────────
 
@@ -498,6 +518,20 @@ defmodule Grafi do
   @spec preferential_attachment(Graph.t(), [LinkPrediction.pair()] | nil) ::
           LinkPrediction.scores()
   defdelegate preferential_attachment(g, candidates \\ nil), to: LinkPrediction
+
+  @spec cosine_similarity(Graph.t(), [LinkPrediction.pair()] | nil, keyword()) ::
+          LinkPrediction.scores()
+  defdelegate cosine_similarity(g, candidates \\ nil, opts \\ []), to: LinkPrediction
+
+  @spec cosine_distance(Graph.t(), [LinkPrediction.pair()] | nil, keyword()) ::
+          LinkPrediction.scores()
+  defdelegate cosine_distance(g, candidates \\ nil, opts \\ []), to: LinkPrediction
+
+  @spec top_k_similar(Graph.t(), vertex(), non_neg_integer(), keyword()) :: [{vertex(), float()}]
+  defdelegate top_k_similar(g, vertex, k, opts \\ []), to: LinkPrediction
+
+  @spec top_k_nearest(Graph.t(), vertex(), non_neg_integer(), keyword()) :: [{vertex(), float()}]
+  defdelegate top_k_nearest(g, vertex, k, opts \\ []), to: LinkPrediction
 
   @spec top_k_links(LinkPrediction.scores(), non_neg_integer()) ::
           [{LinkPrediction.pair(), float()}]
