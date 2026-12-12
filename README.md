@@ -88,7 +88,7 @@ Add `grafi` to your `mix.exs`:
 ```elixir
 def deps do
   [
-    {:grafi, "~> 0.3.0"}
+    {:grafi, "~> 0.4.0"}
   ]
 end
 ```
