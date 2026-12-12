@@ -8,6 +8,7 @@
 mod leiden;
 mod louvain;
 mod lpa;
+mod slpa;
 
 use crate::csr::Graph;
 use crate::fault::{At, Fault};
@@ -15,6 +16,7 @@ use crate::fault::{At, Fault};
 pub use leiden::{leiden, Objective};
 pub use louvain::louvain;
 pub use lpa::label_propagation;
+pub use slpa::slpa;
 
 /// Result triple shared by all three community NIFs:
 /// `(membership, modularity, n_communities)`.

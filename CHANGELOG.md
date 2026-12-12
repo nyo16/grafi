@@ -6,6 +6,16 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+### Added
+- **Personalized PageRank:** `Grafi.personalized_pagerank/3` (single seed or weighted `%{vertex => weight}` map) and `:personalization` option on `Grafi.pagerank/2`, accelerated via Rust NIF (`nif_personalized_pagerank/4`) with a pure-Elixir fallback.
+- **Recommendations & similarity:** `Grafi.cosine_similarity/3`, `Grafi.cosine_distance/3`, 2-hop sparse `Grafi.top_k_similar/4` (`:cosine`, `:jaccard`, `:adamic_adar`, `:resource_allocation`), and `Grafi.top_k_nearest/4` (ascending cosine distance) in `Grafi.Algo.LinkPrediction`.
+- **Overlapping clustering & cluster quality metrics:** `Grafi.slpa/2` (Speaker-Listener Label Propagation Algorithm with Xie–Szymanski–Liu subset pruning in Rust NIF `nif_slpa/4` and pure Elixir), `Grafi.modularity/2` (undirected and directed Newman–Girvan modularity), and `Grafi.conductance/2` in `Grafi.Algo.Community`.
+- **Subgraph / neighborhood helpers:** `Grafi.k_hop_neighbors/4` and `Grafi.ego_graph/3` in `Grafi.Graph`.
+- **Examples suite (`examples/`):** Added runnable end-to-end examples for recommendations (`recommendations.exs`, `ecommerce_recommendations.exs`), customer segmentation (`customer_segmentation.exs`), fraud ring detection (`fraud_ring_detection.exs`), DAG pipelines & PERT scheduling (`dag_build_pipeline.exs`, `dag_task_scheduler.exs`), logistics routing (`logistics_routing.exs`), and `examples/README.md`.
+
+### Fixed
+- `Grafi.Algo.Bipartite.project/2` now supports 2-tuple vertex IDs (e.g. `{:user, "Alice"}`) instead of passing them to `Graph.add_vertices/2` where 2-tuples are interpreted as `{id, opts}`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Changed / Breaking

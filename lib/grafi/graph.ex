@@ -451,6 +451,119 @@ defmodule Grafi.Graph do
     end)
   end
 
+  @doc """
+  Returns the `MapSet` of vertices reachable from `vertex` within at most `k`
+  hops.
+
+  ## Options
+    * `:direction` — `:out` (default), `:in`, or `:both` (for undirected
+      graphs all three are equivalent).
+    * `:include_self` — whether to include `vertex` itself in the returned
+      set (default `true`).
+
+  Raises `ArgumentError` if `vertex` is not in `g`, `k` is negative, or an
+  option is invalid.
+
+  ## Examples
+
+      iex> g = Grafi.new() |> Grafi.add_edges([{:a, :b}, {:b, :c}, {:c, :d}])
+      iex> g |> Grafi.Graph.k_hop_neighbors(:a, 2) |> MapSet.to_list() |> Enum.sort()
+      [:a, :b, :c]
+      iex> g |> Grafi.Graph.k_hop_neighbors(:a, 2, include_self: false) |> MapSet.to_list() |> Enum.sort()
+      [:b, :c]
+  """
+  @spec k_hop_neighbors(t(), vertex_id(), non_neg_integer(), keyword()) :: MapSet.t(vertex_id())
+  def k_hop_neighbors(%__MODULE__{} = g, vertex, k, opts \\ []) do
+    opts = Keyword.validate!(opts, direction: :out, include_self: true)
+    direction = hop_direction!(opts)
+    include_self? = Grafi.Args.boolean!(opts, :include_self, true)
+
+    unless is_integer(k) and k >= 0 do
+      raise ArgumentError, "expected k to be a non-negative integer, got: #{inspect(k)}"
+    end
+
+    unless has_vertex?(g, vertex) do
+      raise ArgumentError, "vertex #{inspect(vertex)} is not in the graph"
+    end
+
+    visited = expand_hops(g, MapSet.new([vertex]), [vertex], k, direction)
+    if include_self?, do: visited, else: MapSet.delete(visited, vertex)
+  end
+
+  @doc """
+  Returns the induced **ego graph** centered at `vertex`: the subgraph
+  containing all vertices within `:radius` hops of `vertex` and all edges
+  between them.
+
+  Vertex labels, edge weights and labels, and parallel edges are preserved
+  (delegates to `subgraph/2`).
+
+  ## Options
+    * `:radius` — maximum hop distance (non-negative integer), default `1`.
+    * `:center` — whether to include `vertex` itself in the ego graph,
+      default `true`.
+    * `:direction` — `:out` (default), `:in`, or `:both` (for undirected
+      graphs all three are equivalent).
+
+  Raises `ArgumentError` if `vertex` is not in `g`, `:radius` is negative,
+  or an option is invalid.
+
+  ## Examples
+
+      iex> g = Grafi.new(type: :undirected) |> Grafi.add_edges([{:a, :b}, {:b, :c}, {:c, :d}])
+      iex> ego = Grafi.Graph.ego_graph(g, :b, radius: 1)
+      iex> ego |> Grafi.Graph.vertices() |> Enum.sort()
+      [:a, :b, :c]
+  """
+  @spec ego_graph(t(), vertex_id(), keyword()) :: t()
+  def ego_graph(%__MODULE__{} = g, vertex, opts \\ []) do
+    opts = Keyword.validate!(opts, radius: 1, center: true, direction: :out)
+    radius = Keyword.fetch!(opts, :radius)
+    center? = Grafi.Args.boolean!(opts, :center, true)
+    direction = hop_direction!(opts)
+
+    unless is_integer(radius) and radius >= 0 do
+      raise ArgumentError, "expected :radius to be a non-negative integer, got: #{inspect(radius)}"
+    end
+
+    vs = k_hop_neighbors(g, vertex, radius, direction: direction, include_self: center?)
+    subgraph(g, MapSet.to_list(vs))
+  end
+
+  defp hop_direction!(opts) do
+    case Keyword.fetch!(opts, :direction) do
+      dir when dir in [:out, :in, :both] ->
+        dir
+
+      other ->
+        raise ArgumentError,
+              "expected :direction to be :out, :in or :both, got: #{inspect(other)}"
+    end
+  end
+
+  defp expand_hops(_g, visited, _frontier, 0, _dir), do: visited
+  defp expand_hops(_g, visited, [], _remaining, _dir), do: visited
+
+  defp expand_hops(g, visited, frontier, remaining, dir) do
+    {visited2, next_frontier} =
+      Enum.reduce(frontier, {visited, []}, fn u, acc ->
+        u
+        |> step_neighbors(g, dir)
+        |> Enum.reduce(acc, fn v, {vis, nf} ->
+          if MapSet.member?(vis, v),
+            do: {vis, nf},
+            else: {MapSet.put(vis, v), [v | nf]}
+        end)
+      end)
+
+    expand_hops(g, visited2, next_frontier, remaining - 1, dir)
+  end
+
+  defp step_neighbors(u, %__MODULE__{type: :undirected} = g, _dir), do: out_neighbors(g, u)
+  defp step_neighbors(u, g, :out), do: out_neighbors(g, u)
+  defp step_neighbors(u, g, :in), do: in_neighbors(g, u)
+  defp step_neighbors(u, g, :both), do: neighbors(g, u)
+
   # ── CSR conversion (for NIF dispatch) ─────────────────────────────────
 
   @doc """

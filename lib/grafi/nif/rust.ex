@@ -367,4 +367,20 @@ defmodule Grafi.NIF.Rust do
   # [[reachable_idx]] per vertex index (always includes self).
   def nif_transitive_closure(_csr_map),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # [rank] per vertex index, summing to 1, with sparse seed teleportation
+  # `[{idx, weight}]`.
+  # Errors: :negative_weight, :badarg_personalization, :invalid_personalization,
+  # :out_of_bounds, :badarg_damping, :invalid_damping, :badarg_max_iter,
+  # :invalid_max_iter.
+  def nif_personalized_pagerank(_csr_map, _seeds, _damping, _max_iter),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  # {[[community_id]], n_communities}: overlapping SLPA memberships per vertex.
+  # Errors: :negative_weight, :badarg_iterations, :invalid_iterations,
+  # :badarg_threshold, :invalid_threshold, :badarg_seed.
+  def nif_slpa(_csr_map, _iterations, _threshold, _seed),
+    do: :erlang.nif_error(:nif_not_loaded)
 end

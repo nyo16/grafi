@@ -53,15 +53,80 @@ defmodule Grafi.Algo.Centrality do
     - `:max_iter` — max iterations (positive integer), default `100`
     - `:tol` — convergence threshold (positive), default `1.0e-6`;
       iteration stops once the L1 change is below `n * tol`
+    - `:personalization` — optional `%{vertex => weight}` teleportation map
+      (non-negative weights, positive sum). When provided, runs Personalized
+      PageRank (dangling mass also teleports according to this distribution)
+      via the Rust NIF or pure Elixir.
     - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
 
   `:max_iter` and `:tol` apply to the Elixir engine only; the native engines
   run to their own convergence (1e-12 L1 change in Rust, PRPACK in igraph).
 
-  Raises `ArgumentError` if an edge weight is negative.
+  Raises `ArgumentError` if an edge weight is negative or `:personalization`
+  is invalid.
   """
   @spec pagerank(Graph.t(), keyword()) :: %{any() => float()}
   def pagerank(%Graph{} = g, opts \\ []) do
+    opts =
+      Keyword.validate!(opts,
+        damping: 0.85,
+        max_iter: 100,
+        tol: 1.0e-6,
+        personalization: nil,
+        engine: :auto
+      )
+
+    Args.engine!(opts)
+    damping = Args.float!(opts, :damping, 0.85, &(&1 >= 0 and &1 < 1), "a number in [0, 1)")
+    max_iter = Args.pos_integer!(opts, :max_iter, 100)
+    tol = Args.float!(opts, :tol, 1.0e-6, &(&1 > 0), "a positive number")
+    Args.non_negative_weights!(g)
+
+    case Keyword.fetch!(opts, :personalization) do
+      nil ->
+        dispatch(
+          g,
+          opts,
+          & &1.nif_pagerank(&2, damping, min(max_iter, 0x7FFF_FFFF)),
+          fn -> pagerank_elixir(g, damping, max_iter, tol) end
+        )
+
+      pers ->
+        run_personalized_pagerank(g, pers, damping, max_iter, tol, opts)
+    end
+  end
+
+  @doc """
+  Personalized PageRank (random walk with restart) biased toward `seeds`.
+
+  `seeds` may be either:
+    - a single vertex present in `g` (equivalent to `%{vertex => 1.0}`), or
+    - a non-empty map `%{vertex => weight}` of non-negative weights with
+      positive sum (normalized internally so ranks sum to `1.0`).
+
+  Dangling vertices also teleport according to the seed distribution, keeping
+  relevance localized around `seeds`. Ideal for multi-hop user–item
+  recommendations and GraphRAG retrieval.
+
+  ## Options
+    - `:damping` — damping factor in `[0, 1)`, default `0.85`
+    - `:max_iter` — max iterations (positive integer), default `100`
+    - `:tol` — convergence threshold (positive), default `1.0e-6`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
+      (Rust NIF above `:nif_threshold`, or pure Elixir)
+
+  ## Examples
+
+      iex> g = Grafi.new(type: :undirected) |> Grafi.add_edges([
+      ...>   {:alice, :book1}, {:alice, :book2},
+      ...>   {:bob, :book1}, {:bob, :book3}
+      ...> ])
+      iex> scores = Grafi.Algo.Centrality.personalized_pagerank(g, :alice)
+      iex> scores[:book1] > scores[:book3]
+      true
+  """
+  @spec personalized_pagerank(Graph.t(), any(), keyword()) :: %{any() => float()}
+  def personalized_pagerank(%Graph{} = g, seeds, opts \\ []) do
     opts = Keyword.validate!(opts, damping: 0.85, max_iter: 100, tol: 1.0e-6, engine: :auto)
     Args.engine!(opts)
     damping = Args.float!(opts, :damping, 0.85, &(&1 >= 0 and &1 < 1), "a number in [0, 1)")
@@ -69,12 +134,63 @@ defmodule Grafi.Algo.Centrality do
     tol = Args.float!(opts, :tol, 1.0e-6, &(&1 > 0), "a positive number")
     Args.non_negative_weights!(g)
 
-    dispatch(
-      g,
-      opts,
-      & &1.nif_pagerank(&2, damping, min(max_iter, 0x7FFF_FFFF)),
-      fn -> pagerank_elixir(g, damping, max_iter, tol) end
-    )
+    pers =
+      cond do
+        Graph.has_vertex?(g, seeds) -> %{seeds => 1.0}
+        is_map(seeds) -> seeds
+        true -> raise ArgumentError, "seed vertex #{inspect(seeds)} is not in the graph"
+      end
+
+    run_personalized_pagerank(g, pers, damping, max_iter, tol, opts)
+  end
+
+  defp run_personalized_pagerank(g, pers, damping, max_iter, tol, opts) do
+    normalized = normalize_personalization!(g, pers)
+
+    case NIF.engine(g, opts, engines: [:rust]) do
+      {:native, nif} ->
+        {idx, csr} = Graph.to_csr(g)
+        seed_pairs = Enum.map(normalized, fn {v, w} -> {Map.fetch!(idx, v), w} end)
+
+        values =
+          csr
+          |> nif.nif_personalized_pagerank(seed_pairs, damping, min(max_iter, 0x7FFF_FFFF))
+          |> NIF.call!()
+
+        NIF.by_vertex(csr, values)
+
+      :elixir ->
+        personalized_pagerank_elixir(g, normalized, damping, max_iter, tol)
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+    end
+  end
+
+  defp normalize_personalization!(_g, pers) when not is_map(pers) or map_size(pers) == 0 do
+    raise ArgumentError, "expected :personalization to be a non-empty map, got: #{inspect(pers)}"
+  end
+
+  defp normalize_personalization!(g, pers) do
+    total =
+      Enum.reduce(pers, 0.0, fn {v, w}, acc ->
+        unless Graph.has_vertex?(g, v) do
+          raise ArgumentError, "personalization vertex #{inspect(v)} is not in the graph"
+        end
+
+        unless is_number(w) and w >= 0 do
+          raise ArgumentError,
+                "expected non-negative personalization weight for #{inspect(v)}, got: #{inspect(w)}"
+        end
+
+        acc + w
+      end)
+
+    if total <= 0 do
+      raise ArgumentError, "expected :personalization weights to have a positive sum"
+    end
+
+    for {v, w} <- pers, w > 0, into: %{}, do: {v, w / total}
   end
 
   # ── Betweenness ───────────────────────────────────────────────────────
@@ -216,6 +332,46 @@ defmodule Grafi.Algo.Centrality do
 
     err = Enum.reduce(vs, 0.0, &(abs(new[&1] - ranks[&1]) + &2))
     if err < n * ctx.tol, do: new, else: do_pr(ctx, new, i + 1)
+  end
+
+  defp personalized_pagerank_elixir(g, p, d, max_iter, tol) do
+    vs = Graph.vertices(g)
+    n = length(vs)
+    strength = out_strength(g)
+
+    ctx = %{
+      vs: vs,
+      n: n,
+      d: d,
+      p: p,
+      max_iter: max_iter,
+      tol: tol,
+      in_adj: in_adjacency(g, strength),
+      dangling: Enum.filter(vs, &(Map.get(strength, &1, 0.0) == 0.0))
+    }
+
+    init = Map.new(vs, &{&1, Map.get(p, &1, 0.0)})
+    do_ppr(ctx, init, 0)
+  end
+
+  defp do_ppr(%{max_iter: max}, ranks, i) when i >= max, do: ranks
+
+  defp do_ppr(%{vs: vs, n: n, d: d, p: p} = ctx, ranks, i) do
+    dangling_mass = Enum.reduce(ctx.dangling, 0.0, &(ranks[&1] + &2))
+    teleport = 1.0 - d + d * dangling_mass
+
+    new =
+      Map.new(vs, fn v ->
+        inflow =
+          ctx.in_adj
+          |> Map.get(v, [])
+          |> Enum.reduce(0.0, fn {u, prob}, acc -> acc + ranks[u] * prob end)
+
+        {v, teleport * Map.get(p, v, 0.0) + d * inflow}
+      end)
+
+    err = Enum.reduce(vs, 0.0, &(abs(new[&1] - ranks[&1]) + &2))
+    if err < n * ctx.tol, do: new, else: do_ppr(ctx, new, i + 1)
   end
 
   defp out_strength(%Graph{out_edges: out}) do

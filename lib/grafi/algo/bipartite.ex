@@ -144,7 +144,7 @@ defmodule Grafi.Algo.Bipartite do
         end
       end)
 
-    base = Graph.new(type: :undirected) |> Graph.add_vertices(keep)
+    base = Enum.reduce(keep, Graph.new(type: :undirected), &Graph.add_vertex(&2, &1))
 
     Enum.reduce(counts, base, fn {{u, v}, c}, acc ->
       Graph.add_edge(acc, u, v, weight: c * 1.0)
