@@ -9,12 +9,22 @@ updates:
     cooldown:
       default-days: 7
 
+  # The Rust NIF's crates (native/grafi_rs/Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /native/grafi_rs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
   # Also updates the SHA-pinned actions (keeping the `# vX.Y.Z` comments) in
   # the workflows and in .github/actions/.
   - package-ecosystem: github-actions
     directories:
       - /
       - /.github/actions/setup-igraph
+      - /.github/actions/setup-rust
     schedule:
       interval: weekly
     cooldown:

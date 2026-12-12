@@ -35,8 +35,12 @@ jobs:
           - elixir: "1.20"
             otp: "29"
     env:
-      # igraph is installed here, so a skipped NIF build is a failure.
+      # igraph and a Rust toolchain are installed here, so always build from
+      # source (even on release-prep PRs without `-dev`) and fail if either
+      # NIF is skipped.
+      GRAFI_RUST_BUILD: "1"
       GRAFI_REQUIRE_NIF: "1"
+      GRAFI_REQUIRE_RUST_NIF: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,10 +48,12 @@ jobs:
 
       - uses: ./.github/actions/setup-igraph
 
+      - uses: ./.github/actions/setup-rust
+
       # Lets the Grafi.Viz integration tests run.
       - name: Install graphviz
         if: matrix.graphviz
-        run: sudo apt-get install -y graphviz
+        run: sudo apt-get update && sudo apt-get install -y graphviz
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
@@ -69,31 +75,48 @@ jobs:
       - name: Compile (warnings as errors)
         run: mix compile --warnings-as-errors
 
-      # :nif-tagged tests are skipped when the NIF is unavailable, so fail
-      # loudly here instead of silently testing only the Elixir engine.
-      - name: Assert the NIF loaded
+      # Tests tagged for an engine are skipped when it is unavailable, so fail
+      # loudly here instead of silently testing fewer engines.
+      - name: Assert both native engines loaded
         run: |
-          mix run -e 'Grafi.NIF.available?() || Mix.raise("the Grafi NIF did not load; :nif tests would be skipped")'
+          mix run -e '
+            for engine <- [:rust, :igraph] do
+              Grafi.NIF.available?(engine) ||
+                Mix.raise("the #{engine} NIF did not load; its tests would be skipped")
+            end
+          '
 
-      # Three engine modes; each exports coverage, merged at the end.
+      # Five engine modes; each exports coverage, merged at the end.
       - name: Run tests (default threshold)
         run: mix test --cover --export-coverage default
 
-      - name: Run tests (NIF for every graph size)
+      - name: Run tests (Rust for every graph size)
         env:
           GRAFI_NIF_THRESHOLD: "0"
-        run: mix test --cover --export-coverage nif
+          GRAFI_NATIVE_PREFERENCE: rust
+        run: mix test --cover --export-coverage rust
+
+      - name: Run tests (igraph for every graph size)
+        env:
+          GRAFI_NIF_THRESHOLD: "0"
+          GRAFI_NATIVE_PREFERENCE: igraph
+        run: mix test --cover --export-coverage igraph
+
+      - name: Run tests (native for every graph size, default preference)
+        env:
+          GRAFI_NIF_THRESHOLD: "0"
+        run: mix test --cover --export-coverage native
 
       # config/runtime.exs maps GRAFI_NIF_ENABLED to `nif_enabled`. If that
-      # wiring breaks, the next step silently re-runs the NIF suite and
+      # wiring breaks, the next step silently re-runs a native suite and
       # skips every :no_nif test.
-      - name: Assert the NIF is disabled
+      - name: Assert the native engines are disabled
         env:
           GRAFI_NIF_ENABLED: "false"
         run: |
-          mix run -e 'Grafi.NIF.available?() && Mix.raise("GRAFI_NIF_ENABLED=false did not disable the NIF; :no_nif tests would be skipped")'
+          mix run -e 'Grafi.NIF.available?() && Mix.raise("GRAFI_NIF_ENABLED=false did not disable the native engines; :no_nif tests would be skipped")'
 
-      - name: Run tests (pure Elixir, no NIF)
+      - name: Run tests (pure Elixir, no native engine)
         env:
           GRAFI_NIF_ENABLED: "false"
         run: mix test --cover --export-coverage elixir
@@ -108,15 +131,63 @@ jobs:
         if: matrix.graphviz
         run: mix test --only slow --max-cases 1
 
-  # igraph absent: the build must succeed without a NIF and the suite must
-  # pass in pure Elixir (test_helper excludes :nif tests).
-  no-igraph:
-    name: Build and test without igraph
+  # The crate on its own: formatting, lints, unit tests against the oracle
+  # crates, and the dependency policy (advisories, licences, sources).
+  rust:
+    name: Rust crate
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: native/grafi_rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Install cargo-deny and cargo-about
+        working-directory: .
+        run: |
+          .github/scripts/install-rust-tool.sh cargo-deny
+          .github/scripts/install-rust-tool.sh cargo-about
+
+      - name: Check the dependency policy
+        run: cargo deny check
+
+      # The notices of the linked crates ship in the Hex package; they must
+      # follow Cargo.lock.
+      - name: Check the third-party licence notices are current
+        run: |
+          cargo fetch --locked
+          cargo about generate --frozen --fail about.hbs -o ../../LICENSES/RUST-THIRD-PARTY.md
+          git diff --exit-code -- ../../LICENSES/RUST-THIRD-PARTY.md ||
+            { echo "::error::LICENSES/RUST-THIRD-PARTY.md is stale; regenerate it (native/grafi_rs/about.toml)"; exit 1; }
+
+  # igraph absent, Rust present (what a default install gets): the build must
+  # succeed with the igraph NIF skipped, and the suite must pass on the Rust
+  # and Elixir engines.
+  no-igraph:
+    name: Build and test without igraph
+    runs-on: ubuntu-24.04
+    env:
+      GRAFI_RUST_BUILD: "1"
+      GRAFI_REQUIRE_RUST_NIF: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
@@ -129,10 +200,58 @@ jobs:
       - name: Compile (warnings as errors)
         run: mix compile --warnings-as-errors
 
-      - name: Assert the NIF was skipped, not broken
+      - name: Assert the igraph NIF was skipped, not broken, and Rust loaded
         run: |
           test -f _build/test/lib/grafi/priv/.grafi_nif_skipped
-          mix run -e 'Grafi.NIF.available?() && Mix.raise("expected no NIF without igraph")'
+          mix run -e '
+            Grafi.NIF.available?(:igraph) && Mix.raise("expected no igraph NIF without igraph")
+            Grafi.NIF.available?(:rust) || Mix.raise("the Rust NIF did not load")
+          '
+
+      - name: Run tests
+        run: mix test
+
+  # No Rust toolchain, igraph present: the build must skip the Rust NIF with a
+  # notice (exit 0), and the suite must pass on the igraph and Elixir engines.
+  no-rust:
+    name: Build and test without a Rust toolchain
+    runs-on: ubuntu-24.04
+    env:
+      GRAFI_RUST_BUILD: "1"
+      GRAFI_REQUIRE_NIF: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image ships rustup; take it off PATH for this job.
+      - name: Hide the Rust toolchain
+        run: |
+          mv "$HOME/.cargo/bin" "$HOME/.cargo/bin.hidden"
+          if command -v cargo; then echo "::error::cargo is still in PATH"; exit 1; fi
+
+      - uses: ./.github/actions/setup-igraph
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: "1.19"
+          otp-version: "28"
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      # `shell: bash` adds pipefail, so a failed compile is not masked by tee.
+      - name: Compile (warnings as errors)
+        shell: bash
+        run: mix compile --warnings-as-errors 2>&1 | tee compile.log
+
+      - name: Assert the Rust NIF was skipped with a notice, and igraph loaded
+        run: |
+          grep -q "cargo is not in PATH" compile.log
+          mix run -e '
+            Grafi.NIF.available?(:rust) && Mix.raise("expected no Rust NIF without cargo")
+            Grafi.NIF.available?(:igraph) || Mix.raise("the igraph NIF did not load")
+          '
 
       - name: Run tests
         run: mix test
@@ -140,6 +259,9 @@ jobs:
   # grafi as a path dependency from a git archive (no .git, like the Hex
   # package), with the consumer's default config: a source build of the
   # PR's c_src, never a published artefact; it must find igraph and load.
+  # The Rust NIF is skipped in that consumer (the version is a `-dev` one and
+  # the consumer does not list :rustler); the smoke matrix after it covers
+  # every way a consumer can get the Rust library or fail to get it.
   consumer:
     name: Consumer build
     runs-on: ubuntu-24.04
@@ -151,6 +273,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-igraph
+
+      - uses: ./.github/actions/setup-rust
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
@@ -175,17 +299,28 @@ jobs:
           mix deps.get
           mix compile
           mix run -e '
-            unless Grafi.NIF.available?(), do: Mix.raise("the NIF did not load in the consumer")
+            unless Grafi.NIF.available?(:igraph), do: Mix.raise("the NIF did not load in the consumer")
             g = Grafi.Generators.erdos_renyi(600, 0.01, seed: 1)
-            sum = g |> Grafi.Algo.Centrality.pagerank(engine: :nif) |> Map.values() |> Enum.sum()
+            sum = g |> Grafi.Algo.Centrality.pagerank(engine: :igraph) |> Map.values() |> Enum.sum()
             if abs(sum - 1.0) > 1.0e-9, do: Mix.raise("pagerank sums to #{sum}")
           '
+
+      # `precompiled` builds the library with cargo here and serves it from
+      # rustler_precompiled's cache; release.yml runs the same cases against
+      # each real artefact.
+      - name: Rust NIF consumer smoke matrix
+        run: |
+          NOCARGO_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/\.cargo/bin$' | paste -sd: -) \
+            .github/scripts/rust-nif-consumer-smoke.sh "$RUNNER_TEMP/rust_smoke" \
+            offline precompiled mismatch garbage opt-out source no-cargo
 
   macos:
     name: Test (macOS, Homebrew igraph)
     runs-on: macos-latest
     env:
+      GRAFI_RUST_BUILD: "1"
       GRAFI_REQUIRE_NIF: "1"
+      GRAFI_REQUIRE_RUST_NIF: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,6 +328,8 @@ jobs:
 
       - name: Install igraph
         run: brew install igraph
+
+      - uses: ./.github/actions/setup-rust
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
@@ -205,9 +342,14 @@ jobs:
       - name: Compile (warnings as errors)
         run: mix compile --warnings-as-errors
 
-      - name: Assert the NIF loaded
+      - name: Assert both native engines loaded
         run: |
-          mix run -e 'Grafi.NIF.available?() || Mix.raise("the Grafi NIF did not load; :nif tests would be skipped")'
+          mix run -e '
+            for engine <- [:rust, :igraph] do
+              Grafi.NIF.available?(engine) ||
+                Mix.raise("the #{engine} NIF did not load; its tests would be skipped")
+            end
+          '
 
       - name: Run tests
         run: mix test
@@ -215,10 +357,16 @@ jobs:
   quality:
     name: Code quality and supply chain
     runs-on: ubuntu-24.04
+    env:
+      GRAFI_RUST_BUILD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Dialyzer analyses the module as built; build the Rust NIF like the
+      # test jobs do.
+      - uses: ./.github/actions/setup-rust
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         id: beam
@@ -263,3 +411,6 @@ jobs:
 
       - name: Run Dialyzer
         run: mkdir -p priv/plts && mix dialyzer
+
+      - name: Check the Hex package contents
+        run: .github/scripts/check-hex-package.sh "$RUNNER_TEMP/hex_package"

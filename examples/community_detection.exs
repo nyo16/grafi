@@ -1,5 +1,5 @@
 # community_detection.exs — find clusters in a small social graph.
-# Tries Louvain (igraph NIF) first; falls back to pure-Elixir label propagation.
+# Tries Louvain (native NIF: Rust by default, or igraph) first; falls back to pure-Elixir label propagation.
 # Run with: mix run examples/community_detection.exs
 
 # Two cliques (a friend group and a work group) linked by one bridge.
@@ -31,7 +31,7 @@ IO.puts(
 result =
   case Grafi.louvain(graph) do
     {:ok, r} ->
-      IO.puts("Algorithm: Louvain (igraph NIF)")
+      IO.puts("Algorithm: Louvain (native NIF)")
       r
 
     {:error, :nif_not_available} ->

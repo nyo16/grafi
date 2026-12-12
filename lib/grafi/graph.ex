@@ -8,7 +8,8 @@ defmodule Grafi.Graph do
   ## Internal structure
 
   Uses adjacency maps for fast mutation and traversal. For heavy algorithms
-  the graph is converted to CSR format and dispatched to igraph via NIF.
+  the graph is converted to CSR format and dispatched to a native engine via
+  NIF.
 
       iex> Grafi.Graph.new()
       ...>   |> Grafi.Graph.add_edges([{:a, :b}, {:b, :c}, {:c, :a}])
@@ -453,7 +454,8 @@ defmodule Grafi.Graph do
   # ── CSR conversion (for NIF dispatch) ─────────────────────────────────
 
   @doc """
-  Converts to CSR (Compressed Sparse Row) format for the igraph NIF engine.
+  Converts to CSR (Compressed Sparse Row) format for the native NIF engines
+  (Rust and igraph).
 
   Returns `{index_map, csr_map}` where `index_map` maps vertex_ids to
   integer indices `[0, n_vertices)`, and `csr_map` has the keys consumed by

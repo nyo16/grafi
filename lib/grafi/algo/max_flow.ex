@@ -40,7 +40,7 @@ defmodule Grafi.Algo.MaxFlow do
   * `{:error, :negative_capacity}` — any edge weight is negative.
   """
 
-  alias Grafi.{Args, Graph}
+  alias Grafi.{Args, Graph, NIF}
 
   @type flow_map :: %{{any(), any()} => number()}
   @type result :: %{flow: number(), flows: flow_map()}
@@ -76,8 +76,15 @@ defmodule Grafi.Algo.MaxFlow do
   Maximum s-t flow via Dinic's algorithm — BFS-built level graph plus
   DFS-found blocking flows. Runs in O(V²·E).
 
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, graphs above `:nif_threshold` use the Rust NIF when
+      available, else pure Elixir.
+
   Returns `{:ok, %{flow: total, flows: %{{u, v} => flow}}}`, or
-  `{:error, :no_such_vertex}` / `{:error, :negative_capacity}`.
+  `{:error, :no_such_vertex}` / `{:error, :negative_capacity}` /
+  `{:error, :nif_not_available}`.
 
   ## Examples
 
@@ -90,12 +97,17 @@ defmodule Grafi.Algo.MaxFlow do
       5
   """
   @spec dinic(Graph.t(), any(), any(), keyword()) ::
-          {:ok, result()} | {:error, :no_such_vertex | :negative_capacity}
+          {:ok, result()} | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   def dinic(%Graph{} = g, source, sink, opts \\ []) do
-    _ = Keyword.validate!(opts, [])
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
 
     with :ok <- validate(g, source, sink) do
-      run(g, source, sink, &dinic_loop/3)
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, nif} -> dinic_native(nif, g, source, sink)
+        :elixir -> run(g, source, sink, &dinic_loop/3)
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -106,6 +118,9 @@ defmodule Grafi.Algo.MaxFlow do
 
     * `:algo` — `:dinic` (the default, `dinic/4`) or `:edmonds_karp`
       (`edmonds_karp/4`). Any other value raises `ArgumentError`.
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      Applies when `algo: :dinic` (uses the Rust NIF above `:nif_threshold`);
+      `:edmonds_karp` is pure Elixir.
 
   Returns the same shapes as `dinic/4`.
 
@@ -120,13 +135,23 @@ defmodule Grafi.Algo.MaxFlow do
       5
   """
   @spec max_flow(Graph.t(), any(), any(), keyword()) ::
-          {:ok, result()} | {:error, :no_such_vertex | :negative_capacity}
+          {:ok, result()} | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   def max_flow(%Graph{} = g, source, sink, opts \\ []) do
-    opts = Keyword.validate!(opts, algo: :dinic)
-    algo_fn = algo!(opts)
+    opts = Keyword.validate!(opts, algo: :dinic, engine: :auto)
+    algo = algo_name!(opts)
+    Args.engine!(opts)
 
-    with :ok <- validate(g, source, sink) do
-      run(g, source, sink, algo_fn)
+    case algo do
+      :dinic ->
+        dinic(g, source, sink, engine: Keyword.fetch!(opts, :engine))
+
+      :edmonds_karp ->
+        with :ok <- validate(g, source, sink) do
+          case NIF.engine(g, opts, engines: []) do
+            :elixir -> run(g, source, sink, &edmonds_karp_loop/3)
+            {:error, _} = error -> error
+          end
+        end
     end
   end
 
@@ -141,9 +166,16 @@ defmodule Grafi.Algo.MaxFlow do
   side to sink side are the cut edges, and their capacities sum to
   the max-flow value.
 
+  ## Options
+
+    * `:algo` — `:dinic` (default) or `:edmonds_karp`.
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      Applies when `algo: :dinic`.
+
   Returns
   `{:ok, %{cut_value: number(), source_side: MapSet.t(), sink_side: MapSet.t(), cut_edges: [{u, v}]}}`,
-  or `{:error, :no_such_vertex}` / `{:error, :negative_capacity}`.
+  or `{:error, :no_such_vertex}` / `{:error, :negative_capacity}` /
+  `{:error, :nif_not_available}`.
 
   ## Examples
 
@@ -163,49 +195,153 @@ defmodule Grafi.Algo.MaxFlow do
              sink_side: MapSet.t(),
              cut_edges: [{any(), any()}]
            }}
-          | {:error, :no_such_vertex | :negative_capacity}
+          | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   def min_cut(%Graph{} = g, source, sink, opts \\ []) do
-    opts = Keyword.validate!(opts, algo: :dinic)
-    run_fn = algo!(opts)
+    opts = Keyword.validate!(opts, algo: :dinic, engine: :auto)
+    algo = algo_name!(opts)
+    Args.engine!(opts)
 
     with :ok <- validate(g, source, sink) do
-      all_v = MapSet.new(Graph.vertices(g))
+      engines = if algo == :dinic, do: [:rust], else: []
 
-      if source == sink do
-        {:ok,
-         %{
-           cut_value: 0,
-           source_side: MapSet.new([source]),
-           sink_side: MapSet.delete(all_v, source),
-           cut_edges: []
-         }}
-      else
-        caps = build_capacities(g)
-        {residual, total} = run_full(caps, source, sink, run_fn)
-        source_side = reachable(residual, source)
-        sink_side = MapSet.difference(all_v, source_side)
-        cut_edges = collect_cut_edges(caps, source_side, sink_side)
+      case NIF.engine(g, opts, engines: engines) do
+        {:native, nif} ->
+          min_cut_native(nif, g, source, sink)
 
-        {:ok,
-         %{
-           cut_value: total,
-           source_side: source_side,
-           sink_side: sink_side,
-           cut_edges: cut_edges
-         }}
+        :elixir ->
+          run_fn = if algo == :dinic, do: &dinic_loop/3, else: &edmonds_karp_loop/3
+          min_cut_elixir(g, source, sink, run_fn)
+
+        {:error, _} = error ->
+          error
       end
     end
   end
 
+  defp min_cut_elixir(g, source, sink, run_fn) do
+    all_v = MapSet.new(Graph.vertices(g))
+
+    if source === sink do
+      {:ok,
+       %{
+         cut_value: 0,
+         source_side: MapSet.new([source]),
+         sink_side: MapSet.delete(all_v, source),
+         cut_edges: []
+       }}
+    else
+      caps = build_capacities(g)
+      {residual, total} = run_full(caps, source, sink, run_fn)
+      source_side = reachable(residual, source)
+      sink_side = MapSet.difference(all_v, source_side)
+      cut_edges = collect_cut_edges(caps, source_side, sink_side)
+
+      {:ok,
+       %{
+         cut_value: total,
+         source_side: source_side,
+         sink_side: sink_side,
+         cut_edges: cut_edges
+       }}
+    end
+  end
+
+  defp dinic_native(nif, g, source, sink) do
+    if source === sink do
+      {:ok, %{flow: 0, flows: %{}}}
+    else
+      int? = integer_capacities?(g)
+      {idx, csr} = Graph.to_csr(g)
+      s_idx = Map.fetch!(idx, source)
+      t_idx = Map.fetch!(idx, sink)
+
+      case NIF.call(nif.nif_dinic(csr, s_idx, t_idx, false)) do
+        {total, raw_flows, _source_side, _cut_edges} ->
+          verts = csr.vertices
+
+          flows =
+            Map.new(raw_flows, fn {u, v, f} ->
+              {{elem(verts, u), elem(verts, v)}, normalize_num(f, int?)}
+            end)
+
+          {:ok, %{flow: normalize_num(total, int?), flows: flows}}
+
+        {:error, :negative_weight} ->
+          {:error, :negative_capacity}
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
+    end
+  end
+
+  defp min_cut_native(nif, g, source, sink) do
+    all_v = MapSet.new(Graph.vertices(g))
+
+    if source === sink do
+      {:ok,
+       %{
+         cut_value: 0,
+         source_side: MapSet.new([source]),
+         sink_side: MapSet.delete(all_v, source),
+         cut_edges: []
+       }}
+    else
+      int? = integer_capacities?(g)
+      {idx, csr} = Graph.to_csr(g)
+      s_idx = Map.fetch!(idx, source)
+      t_idx = Map.fetch!(idx, sink)
+
+      case NIF.call(nif.nif_dinic(csr, s_idx, t_idx, true)) do
+        {total, _flows, raw_source_side, raw_cut_edges} ->
+          verts = csr.vertices
+          source_side = MapSet.new(raw_source_side, &elem(verts, &1))
+          sink_side = MapSet.difference(all_v, source_side)
+          cut_edges = Enum.map(raw_cut_edges, fn {u, v} -> {elem(verts, u), elem(verts, v)} end)
+
+          {:ok,
+           %{
+             cut_value: normalize_num(total, int?),
+             source_side: source_side,
+             sink_side: sink_side,
+             cut_edges: cut_edges
+           }}
+
+        {:error, :negative_weight} ->
+          {:error, :negative_capacity}
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
+    end
+  end
+
+  defp integer_capacities?(%Graph{out_edges: out}) do
+    Enum.all?(out, fn {_u, targets} ->
+      Enum.all?(targets, fn {_v, edges} ->
+        Enum.all?(edges, &is_integer(&1.weight))
+      end)
+    end)
+  end
+
+  defp normalize_num(x, _int?) when x == 0.0, do: 0
+
+  defp normalize_num(x, true) do
+    t = trunc(x)
+    if t == x, do: t, else: x
+  end
+
+  defp normalize_num(x, false), do: x
+
   # ── Validation ────────────────────────────────────────────────────────
 
-  defp algo!(opts) do
+  defp algo_name!(opts) do
     case Keyword.fetch!(opts, :algo) do
       :dinic ->
-        &dinic_loop/3
+        :dinic
 
       :edmonds_karp ->
-        &edmonds_karp_loop/3
+        :edmonds_karp
 
       other ->
         raise ArgumentError,
@@ -224,7 +360,7 @@ defmodule Grafi.Algo.MaxFlow do
 
   # ── Top-level orchestration ───────────────────────────────────────────
 
-  defp run(_g, source, sink, _algo_fn) when source == sink do
+  defp run(_g, source, sink, _algo_fn) when source === sink do
     {:ok, %{flow: 0, flows: %{}}}
   end
 
@@ -248,7 +384,7 @@ defmodule Grafi.Algo.MaxFlow do
   defp build_capacities(%Graph{out_edges: out, type: type}) do
     Enum.reduce(out, %{}, fn {from, targets}, acc ->
       Enum.reduce(targets, acc, fn {to, edges}, acc2 ->
-        if from == to do
+        if from === to do
           acc2
         else
           cap = Enum.reduce(edges, 0, fn e, s -> s + e.weight end)
@@ -326,7 +462,7 @@ defmodule Grafi.Algo.MaxFlow do
         nil
 
       {{:value, u}, rest} ->
-        if u == sink do
+        if u === sink do
           rebuild_path(parents, sink)
         else
           {queue2, parents2} =
@@ -467,7 +603,7 @@ defmodule Grafi.Algo.MaxFlow do
   # The iter map is *advanced* past dead-end neighbours so future DFS
   # calls don't retry them — this is what gives Dinic its O(V·E) per
   # blocking-flow bound.
-  defp dfs_push(residual, u, sink, _levels, iter, flow_in) when u == sink do
+  defp dfs_push(residual, u, sink, _levels, iter, flow_in) when u === sink do
     {:pushed, flow_in, residual, iter}
   end
 

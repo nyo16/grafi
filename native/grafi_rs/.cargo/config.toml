@@ -1,0 +1,7 @@
+# A NIF is a shared library, and musl targets link the C runtime statically by
+# default, which cannot produce a loadable cdylib.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]
+
+[target.aarch64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]

@@ -11,21 +11,21 @@ defmodule Grafi.Algo.Isomorphism do
 
   ## Backends
 
-  Every function accepts `engine: :auto | :nif | :elixir` (see `Grafi.NIF`).
-  With `:auto`, all functions use igraph's `igraph_isomorphic_vf2` /
-  `igraph_subisomorphic_vf2` family whenever the NIF is available, at any
-  graph size. Otherwise a pure-Elixir, VF2-style backtracking search runs.
-  It extends the mapping along pattern edges, so candidates come from the
-  neighbourhood of an already-mapped vertex, and prunes by degree
-  (sub-isomorphism) or by colour refinement over both graphs
-  (isomorphism). Random sparse graphs with thousands of vertices are
-  quick, but graphs that colour refinement cannot split, such as
-  non-isomorphic strongly regular graphs, can take exponential time.
+  Every function accepts `engine: :auto | :nif | :rust | :igraph | :elixir` (see `Grafi.NIF`).
+  With `:auto`, all functions use the preferred loaded native engine (Rust by
+  default, or igraph) at any graph size. Otherwise a pure-Elixir, VF2-style
+  backtracking search runs. Both the Rust and Elixir engines extend the
+  mapping along pattern edges, so candidates come from the neighbourhood of an
+  already-mapped vertex, and prune by degree (sub-isomorphism) or by colour
+  refinement over both graphs (isomorphism). Random sparse graphs with
+  thousands of vertices are quick, but graphs that colour refinement cannot
+  split, such as non-isomorphic strongly regular graphs, can take exponential
+  time.
 
   ## Timeouts
 
   VF2 is exponential in the worst case. Pass `timeout: milliseconds` (an
-  integer in `1..0xFFFFFFFF`) or `:infinity` to bound the search on either
+  integer in `1..0xFFFFFFFF`) or `:infinity` to bound the search on any
   engine. When the option is absent, the `:grafi` application env key
   `vf2_timeout` applies; its default is `:infinity`:
 
@@ -45,8 +45,8 @@ defmodule Grafi.Algo.Isomorphism do
 
   The `?` predicates always return a boolean. They raise
   `Grafi.TimeoutError` on timeout and `Grafi.NIFError` for
-  `:nif_not_available` (with `engine: :nif` and no NIF) or
-  `{:igraph, message}` (an unexpected igraph failure).
+  `:nif_not_available` (with `engine: :nif | :rust | :igraph` when
+  unavailable) or `{:igraph, message}` (an unexpected igraph failure).
 
   The other three functions return those as `{:error, :timeout}`,
   `{:error, :nif_not_available}` and `{:error, {:igraph, message}}`.
@@ -58,12 +58,13 @@ defmodule Grafi.Algo.Isomorphism do
   ## Caveats
 
     * Vertex and edge labels are **ignored** — only structure matters.
-    * Multi-edges: the igraph engine matches edge multiplicities, while the
-      Elixir engine treats parallel edges as a single adjacency. The engines
-      can disagree on multigraphs.
-    * Self-loops: the Elixir engine maps a pattern self-loop only onto a host
-      self-loop. igraph's VF2 rejects graphs with self-loops, so the NIF
-      engine returns `{:error, {:igraph, message}}` for them (the `?`
+    * Multi-edges: the Rust and Elixir engines treat parallel edges as a
+      single adjacency, so `:auto` answers consistently with or without the
+      Rust NIF. The optional igraph engine matches edge multiplicities and can
+      disagree on multigraphs.
+    * Self-loops: the Rust and Elixir engines map a pattern self-loop only
+      onto a host self-loop. The optional igraph engine rejects graphs with
+      self-loops and returns `{:error, {:igraph, message}}` (the `?`
       predicates raise `Grafi.NIFError`).
 
   ## Examples
@@ -108,13 +109,14 @@ defmodule Grafi.Algo.Isomorphism do
   differ, on both graph types (in/out degree pairs when directed).
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
     - `:timeout` — integer milliseconds in `1..0xFFFFFFFF`, or `:infinity`;
       defaults to `config :grafi, vf2_timeout` (`:infinity` unless set)
 
   ## Raises
     - `Grafi.TimeoutError` if the search runs out of time
-    - `Grafi.NIFError` if `engine: :nif` is unavailable or igraph fails
+    - `Grafi.NIFError` if a requested native engine (`:nif`, `:rust`, `:igraph`)
+      is unavailable or igraph fails
     - `ArgumentError` for mixed directedness, an invalid option, or an
       invalid `vf2_timeout` config when no `:timeout` is given
 
@@ -145,7 +147,7 @@ defmodule Grafi.Algo.Isomorphism do
         |> dispatch(
           opts,
           timeout,
-          fn t -> unwrap_ok(nif2(&NIF.nif_isomorphic_vf2/3, g1, g2, t)) end,
+          fn nif, t -> unwrap_ok(nif2(&nif.nif_isomorphic_vf2/3, g1, g2, t)) end,
           fn deadline -> elixir_isomorphic?(g1, g2, deadline) end
         )
         |> boolean!(timeout)
@@ -184,7 +186,7 @@ defmodule Grafi.Algo.Isomorphism do
         |> dispatch(
           opts,
           timeout,
-          fn t -> unwrap_ok(nif2(&NIF.nif_subisomorphic_vf2/3, graph, pattern, t)) end,
+          fn nif, t -> unwrap_ok(nif2(&nif.nif_subisomorphic_vf2/3, graph, pattern, t)) end,
           fn deadline -> find_one_subiso(graph, pattern, deadline) != nil end
         )
         |> boolean!(timeout)
@@ -199,8 +201,9 @@ defmodule Grafi.Algo.Isomorphism do
   `g2`'s vertex set. Accepts the same options as `isomorphic?/3`.
 
   Returns `{:error, :timeout}` if the search runs out of time,
-  `{:error, :nif_not_available}` if `engine: :nif` is unavailable, and
-  `{:error, {:igraph, message}}` if igraph fails.
+  `{:error, :nif_not_available}` if a requested native engine (`:nif`, `:rust`,
+  `:igraph`) is unavailable, and `{:error, {:igraph, message}}` if igraph
+  fails.
   """
   @spec isomorphism(Graph.t(), Graph.t(), keyword()) ::
           {:ok, mapping()} | {:error, :no_isomorphism} | error()
@@ -223,7 +226,7 @@ defmodule Grafi.Algo.Isomorphism do
           g1,
           opts,
           timeout,
-          fn t -> nif_isomorphism(g1, g2, t) end,
+          fn nif, t -> nif_isomorphism(nif, g1, g2, t) end,
           fn deadline -> elixir_isomorphism(g1, g2, deadline) end
         )
     end
@@ -255,7 +258,7 @@ defmodule Grafi.Algo.Isomorphism do
           graph,
           opts,
           timeout,
-          fn t -> nif_subgraph_isomorphism(graph, pattern, t) end,
+          fn nif, t -> nif_subgraph_isomorphism(nif, graph, pattern, t) end,
           fn deadline ->
             case find_one_subiso(graph, pattern, deadline) do
               nil -> {:error, :no_isomorphism}
@@ -296,7 +299,7 @@ defmodule Grafi.Algo.Isomorphism do
           graph,
           opts,
           timeout,
-          fn t -> nif2(&NIF.nif_count_subisomorphisms_vf2/3, graph, pattern, t) end,
+          fn nif, t -> nif2(&nif.nif_count_subisomorphisms_vf2/3, graph, pattern, t) end,
           fn deadline -> {:ok, elixir_count_subgraph_isomorphisms(graph, pattern, deadline)} end
         )
     end
@@ -338,12 +341,13 @@ defmodule Grafi.Algo.Isomorphism do
             "or :infinity, got: #{inspect(other)}"
   end
 
-  # VF2 has an Elixir engine, so `:auto` prefers the NIF at any size rather
-  # than applying :nif_threshold. `nif_fun` receives the NIF's timeout
-  # argument (0 = none); `elixir_fun` receives an absolute monotonic deadline.
+  # VF2 has an Elixir engine, so `:auto` prefers a native engine at any size
+  # rather than applying :nif_threshold. `nif_fun` receives the engine's
+  # module and the NIF's timeout argument (0 = none); `elixir_fun` receives an
+  # absolute monotonic deadline.
   defp dispatch(host, opts, timeout, nif_fun, elixir_fun) do
     case NIF.engine(host, opts, prefer: :nif) do
-      :nif -> nif_fun.(if timeout == :infinity, do: 0, else: timeout)
+      {:native, nif} -> nif_fun.(nif, if(timeout == :infinity, do: 0, else: timeout))
       :elixir -> run_elixir(timeout, elixir_fun)
       {:error, _} = error -> error
     end
@@ -377,11 +381,11 @@ defmodule Grafi.Algo.Isomorphism do
   defp unwrap_ok({:ok, value}), do: value
   defp unwrap_ok({:error, _} = error), do: error
 
-  defp nif_isomorphism(g1, g2, timeout_ms) do
+  defp nif_isomorphism(nif, g1, g2, timeout_ms) do
     {_, csr1} = Graph.to_csr(g1)
     {_, csr2} = Graph.to_csr(g2)
 
-    case NIF.call(NIF.nif_isomorphism_vf2(csr1, csr2, timeout_ms)) do
+    case NIF.call(nif.nif_isomorphism_vf2(csr1, csr2, timeout_ms)) do
       {:ok, map12} ->
         mapping =
           map12
@@ -395,14 +399,14 @@ defmodule Grafi.Algo.Isomorphism do
     end
   end
 
-  # igraph's subisomorphic_vf2(G, P) returns map12 of length |V(G)| where
+  # `nif_subgraph_isomorphism_vf2(G, P)` returns map12 of length |V(G)| where
   # entry i is the pattern vertex that host vertex i was mapped to (or -1 if
   # host vertex i isn't part of the match). Invert it to pattern -> host.
-  defp nif_subgraph_isomorphism(graph, pattern, timeout_ms) do
+  defp nif_subgraph_isomorphism(nif, graph, pattern, timeout_ms) do
     {_, csr_g} = Graph.to_csr(graph)
     {_, csr_p} = Graph.to_csr(pattern)
 
-    case NIF.call(NIF.nif_subgraph_isomorphism_vf2(csr_g, csr_p, timeout_ms)) do
+    case NIF.call(nif.nif_subgraph_isomorphism_vf2(csr_g, csr_p, timeout_ms)) do
       {:ok, map12} ->
         mapping =
           for {p_idx, g_idx} <- Enum.with_index(map12), p_idx != -1, into: %{} do

@@ -1,12 +1,16 @@
 name: Release
 
-# Builds the precompiled NIF for each target (static igraph), checks and
-# smoke-tests it (consumers get it only with `config :grafi,
-# precompiled_nif: true`), and, for a v* tag push once uploads are enabled,
-# publishes it to the GitHub release with checksum.exs, provenance
-# attestations and the corresponding source, verifies the published
-# artefacts on every target, then publishes the Hex package. See
-# RELEASING.md and NOTICE.
+# Builds the two precompiled NIFs for each of their targets, checks and
+# smoke-tests them, and, for a v* tag push once uploads are enabled, publishes
+# them to the GitHub release with their checksum files, provenance
+# attestations and the corresponding source, verifies the published artefacts
+# on every target, then publishes the Hex package.
+#
+#   - igraph NIF (static igraph, GPL): consumers get it only with
+#     `config :grafi, precompiled_nif: true`.
+#   - Rust NIF (permissive licences): downloaded by default.
+#
+# See RELEASING.md and NOTICE.
 
 on:
   push:
@@ -24,6 +28,11 @@ on:
       - NOTICE
       - LICENSES/**
       - .github/igraph.env
+      - .github/build-images.env
+      - .github/rust-tools.env
+      - native/grafi_rs/**
+      - lib/grafi/nif/rust.ex
+      - .github/actions/setup-rust/**
       - .github/scripts/**
       - .github/workflows/release.yml
 
@@ -108,6 +117,7 @@ jobs:
       # precompiled_nif: true` elixir_make must take it from the cache,
       # verify its checksum and load it.
       - name: Smoke-test the artefact in a consumer
+        shell: bash
         env:
           MIX_ENV: dev
         run: |
@@ -136,19 +146,21 @@ jobs:
             def application, do: [extra_applications: [:logger]]
           end
           EOF
+          # Keep this igraph-only smoke hermetic: disable the Rust NIF download.
+          mkdir -p config
+          printf 'import Config\nconfig :grafi, rust_nif: false\n' > config/config.exs
           mix deps.get
           mix compile 2>&1 | tee default.log
           grep -q "building without NIF (pure Elixir)" default.log || { echo "did not build from source without opting in" >&2; exit 1; }
-          mix run -e 'if Grafi.NIF.available?(), do: Mix.raise("a NIF loaded without opting in")'
-          mkdir -p config
-          printf 'import Config\nconfig :grafi, precompiled_nif: true\n' > config/config.exs
+          mix run -e 'if Grafi.NIF.available?(:igraph), do: Mix.raise("the igraph NIF loaded without opting in")'
+          printf 'import Config\nconfig :grafi, rust_nif: false, precompiled_nif: true\n' > config/config.exs
           mix deps.compile grafi --force
           mix run -e '
-            unless Grafi.NIF.available?(), do: Mix.raise("the precompiled NIF did not load")
+            unless Grafi.NIF.available?(:igraph), do: Mix.raise("the precompiled NIF did not load")
             unless File.regular?(Application.app_dir(:grafi, "priv/grafi_nif.licenses/igraph/COPYING")),
               do: Mix.raise("the artefact licence files did not reach priv/")
             g = Grafi.Generators.erdos_renyi(600, 0.01, seed: 1)
-            sum = g |> Grafi.Algo.Centrality.pagerank(engine: :nif) |> Map.values() |> Enum.sum()
+            sum = g |> Grafi.Algo.Centrality.pagerank(engine: :igraph) |> Map.values() |> Enum.sum()
             if abs(sum - 1.0) > 1.0e-9, do: Mix.raise("pagerank sums to #{sum}")
             IO.puts("precompiled NIF OK, pagerank sum #{sum}")
           '
@@ -161,13 +173,101 @@ jobs:
             ${{ env.ELIXIR_MAKE_CACHE_DIR }}/*.tar.gz.sha256
           if-no-files-found: error
 
+  # The Rust NIF, one artefact per target, each built on the target's own
+  # architecture: gnu in manylinux_2_28 (glibc 2.28), musl in Alpine, macOS
+  # natively. See .github/scripts/build-release-rust-nif.sh.
+  build-rust:
+    name: Build Rust ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            macos_target: "11.0"
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            macos_target: "10.15"
+    env:
+      ARTEFACT_DIR: ${{ github.workspace }}/rust_artefacts
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches @version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^  @version "\(.*\)"$/\1/p' mix.exs)
+          case "$version" in
+            *-dev*) echo "mix.exs @version $version is a development version; bump it before tagging" >&2; exit 1 ;;
+          esac
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match mix.exs @version $version" >&2
+            exit 1
+          fi
+
+      # The Linux builds install the pinned toolchain inside their container;
+      # the macOS build uses the runner's rustup.
+      - uses: ./.github/actions/setup-rust
+        if: runner.os == 'macOS'
+
+      - name: Build and pack the Rust NIF
+        run: .github/scripts/build-release-rust-nif.sh "${{ matrix.target }}" "$ARTEFACT_DIR"
+
+      - name: Check exports and platform floor
+        run: .github/scripts/check-nif-artefact.sh "$ARTEFACT_DIR"/libgrafi_rs-*.so.tar.gz
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        if: ${{ !matrix.musl }}
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+
+      # A package-like copy consumed by a scratch app with its default config:
+      # the artefact must be taken from rustler_precompiled's cache, verified
+      # and loaded, and a release must boot with it. The failure paths
+      # (download fails, checksum differs, the library does not load, the
+      # opt-out) must leave a build that works without the engine.
+      - name: Smoke-test the artefact in a consumer
+        if: ${{ !matrix.musl }}
+        run: |
+          ARTEFACT=$(ls "$ARTEFACT_DIR"/libgrafi_rs-*.so.tar.gz) \
+            .github/scripts/rust-nif-consumer-smoke.sh "$RUNNER_TEMP/smoke" \
+            offline precompiled mismatch garbage opt-out
+
+      # A glibc runner cannot load a musl library: the same smoke in Alpine.
+      - name: Smoke-test the artefact in a consumer (Alpine)
+        if: ${{ matrix.musl }}
+        run: .github/scripts/rust-nif-musl-smoke.sh "$ARTEFACT_DIR"/libgrafi_rs-*.so.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-nif-${{ matrix.target }}
+          path: |
+            ${{ env.ARTEFACT_DIR }}/*.tar.gz
+            ${{ env.ARTEFACT_DIR }}/*.tar.gz.sha256
+          if-no-files-found: error
+
   # Only a tag push publishes: never a manual run or a PR. The `release`
   # environment should have required reviewers (RELEASING.md), and nothing is
   # uploaded until RELEASE_LICENSE_APPROVED is set (RELEASING.md).
   # Existing assets are never replaced: a bad artefact means a new version.
   upload:
     name: Publish to the GitHub release
-    needs: build
+    needs: [build, build-rust]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       vars.RELEASE_LICENSE_APPROVED == 'true'
@@ -188,30 +288,57 @@ jobs:
           path: artefacts
           merge-multiple: true
 
-      # checksum.exs comes from the bytes the build jobs produced, not from
-      # whatever later sits on the release page.
-      - name: Verify the artefacts and write checksum.exs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rust-nif-*
+          path: artefacts
+          merge-multiple: true
+
+      # Both checksum files come from the bytes the build jobs produced, not
+      # from whatever later sits on the release page. A default install
+      # depends on the Rust one: a missing or misnamed artefact there would
+      # ship a package whose default install cannot load its NIF.
+      - name: Verify the artefacts and write the checksum files
         env:
           TAG: ${{ github.ref_name }}
         run: |
           cd artefacts
           shopt -s nullglob
-          archives=(*.tar.gz)
-          [ "${#archives[@]}" -eq 4 ] || { echo "expected 4 artefacts, got ${#archives[@]}" >&2; exit 1; }
-          # Exactly the names consumers request (NIF 2.17, mix.exs targets).
+          version=${TAG#v}
+          igraph=(grafi-nif-*.tar.gz)
+          rust=(libgrafi_rs-*.so.tar.gz)
+          all=(*.tar.gz)
+          [ "${#igraph[@]}" -eq 4 ] || { echo "expected 4 igraph artefacts, got ${#igraph[@]}" >&2; exit 1; }
+          [ "${#rust[@]}" -eq 6 ] || { echo "expected 6 Rust artefacts, got ${#rust[@]}" >&2; exit 1; }
+          [ "${#all[@]}" -eq 10 ] || { echo "unexpected archives: ${all[*]}" >&2; exit 1; }
+          # Exactly the names consumers request (NIF 2.17; the targets in
+          # mix.exs and in Grafi.NIF.Rust).
           for target in x86_64-linux-gnu aarch64-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
-            f="grafi-nif-2.17-${target}-${TAG#v}.tar.gz"
+            f="grafi-nif-2.17-${target}-${version}.tar.gz"
+            [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+          done
+          for target in aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            f="libgrafi_rs-v${version}-nif-2.17-${target}.so.tar.gz"
             [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
           done
           sha256sum -c ./*.tar.gz.sha256
-          {
-            echo "%{"
-            for f in "${archives[@]}"; do
-              echo "  \"$f\" => \"sha256:$(sha256sum "$f" | cut -d' ' -f1)\","
-            done
-            echo "}"
-          } > checksum.exs
-          cat checksum.exs
+          # write_checksums FILE ARCHIVE...
+          write_checksums() {
+            local out=$1 f
+            shift
+            {
+              echo "%{"
+              for f in "$@"; do
+                echo "  \"$f\" => \"sha256:$(sha256sum "$f" | cut -d' ' -f1)\","
+              done
+              echo "}"
+            } > "$out"
+            cat "$out"
+          }
+          write_checksums checksum.exs "${igraph[@]}"
+          write_checksums checksum-Elixir.Grafi.NIF.Rust.exs "${rust[@]}"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -236,14 +363,22 @@ jobs:
 
           ## Precompiled NIF artefacts
 
-          \`grafi-nif-*.tar.gz\` statically link igraph ${IGRAPH_VERSION} and are distributed under the
+          **Rust NIF** (\`libgrafi_rs-*.so.tar.gz\`, downloaded by default): Grafi's own code
+          (Apache-2.0) and the crates listed with their licences in \`RUST-THIRD-PARTY.md\`
+          (MIT, Apache-2.0, ISC, Unicode-3.0). \`checksum-Elixir.Grafi.NIF.Rust.exs\` lists
+          their SHA-256.
+
+          **igraph NIF** (\`grafi-nif-*.tar.gz\`, only with \`config :grafi, precompiled_nif: true\`):
+          these statically link igraph ${IGRAPH_VERSION} and are distributed under the
           **GPL-3.0-or-later** (the Grafi source package itself is Apache-2.0). Each archive contains the
           NIF, \`grafi_nif.NOTICE\`, the GPL-3.0 and Apache-2.0 texts, and igraph's licence files
           (\`grafi_nif.licenses/igraph/\`, including those of the vendored code compiled in).
-          \`checksum.exs\` lists their SHA-256; build provenance:
+          \`checksum.exs\` lists their SHA-256.
+
+          Build provenance of every artefact:
           \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml\`.
 
-          Corresponding source:
+          Corresponding source of the igraph NIF:
           - Grafi: https://github.com/${GITHUB_REPOSITORY}/tree/${TAG} (build: \`.github/scripts/\`, \`.github/workflows/release.yml\`)
           - igraph ${IGRAPH_VERSION}: \`igraph-${IGRAPH_VERSION}.tar.gz\` attached to this release
             (SHA-256 ${IGRAPH_SHA256}), from https://github.com/igraph/igraph/releases/tag/${IGRAPH_VERSION}
@@ -253,6 +388,14 @@ jobs:
       # One `gh release create` with the assets attached: gh creates a draft,
       # uploads, then publishes. With immutable releases nothing can be added
       # after publishing, so an existing release is never reused.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-checksums
+          path: |
+            artefacts/checksum.exs
+            artefacts/checksum-Elixir.Grafi.NIF.Rust.exs
+          if-no-files-found: error
+
       - name: Create the release with its assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -264,47 +407,58 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md \
-            artefacts/*.tar.gz artefacts/*.tar.gz.sha256 artefacts/checksum.exs \
-            NOTICE "igraph-${IGRAPH_VERSION}.tar.gz"
+            artefacts/*.tar.gz artefacts/*.tar.gz.sha256 \
+            artefacts/checksum.exs artefacts/checksum-Elixir.Grafi.NIF.Rust.exs \
+            NOTICE LICENSES/RUST-THIRD-PARTY.md "igraph-${IGRAPH_VERSION}.tar.gz"
 
   # End to end, as a Hex consumer: download from the release URL, verify
-  # against the published checksum.exs, and load it on every target, on
-  # OTP 26 (NIF 2.17) and OTP 29 (NIF 2.18 falling back to the 2.17
-  # artefact). No igraph installed.
+  # against the published checksum files, and load on every target. The
+  # default config must load the Rust NIF and nothing else; opting in must add
+  # the igraph NIF where it has an artefact. Linux also covers OTP 26
+  # (NIF 2.17) and OTP 29 (NIF 2.18 falling back to the 2.17 artefacts).
+  # No igraph and no Rust toolchain installed.
   verify-published:
-    name: Verify published artefact (OTP ${{ matrix.otp }}, ${{ matrix.runner }})
+    name: Verify published artefacts (${{ matrix.name }})
     needs: upload
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - name: OTP 26, x86_64 glibc
+            runner: ubuntu-24.04
             otp: "26"
             elixir: "1.18"
-          - runner: ubuntu-24.04
+          - name: OTP 29, x86_64 glibc
+            runner: ubuntu-24.04
             otp: "29"
             elixir: "1.20"
-          - runner: ubuntu-24.04-arm
+          - name: OTP 28, aarch64 glibc
+            runner: ubuntu-24.04-arm
             otp: "28"
             elixir: "1.19"
-          - runner: macos-15
+          - name: OTP 28, aarch64 macOS
+            runner: macos-15
             otp: "28"
             elixir: "1.19"
-          - runner: macos-15-intel
+          - name: OTP 28, x86_64 macOS
+            runner: macos-15-intel
             otp: "28"
             elixir: "1.19"
+          # musl: in the Alpine image of .github/build-images.env. The igraph
+          # NIF has no musl artefact.
+          - name: x86_64 musl
+            runner: ubuntu-24.04
+            musl: true
+          - name: aarch64 musl
+            runner: ubuntu-24.04-arm
+            musl: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          otp-version: ${{ matrix.otp }}
-          elixir-version: ${{ matrix.elixir }}
-
-      - name: Consume the published release
+      - name: Unpack the tag and fetch the published checksum files
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -312,28 +466,35 @@ jobs:
           src="${RUNNER_TEMP}/grafi_src"
           mkdir -p "$src"
           git archive HEAD | tar -x -C "$src"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksum.exs --dir "$src"
-          cd "$RUNNER_TEMP"
-          mix new consumer
-          cd consumer
-          cat > mix.exs <<EOF
-          defmodule Consumer.MixProject do
-            use Mix.Project
-            def project, do: [app: :consumer, version: "0.1.0", deps: [{:grafi, path: "$src"}]]
-            def application, do: [extra_applications: [:logger]]
-          end
-          EOF
-          mkdir -p config
-          printf 'import Config\nconfig :grafi, precompiled_nif: true\n' > config/config.exs
-          mix deps.get
-          mix compile 2>&1 | tee compile.log
-          grep -q "Downloading precompiled NIF" compile.log || { echo "did not download the artefact" >&2; exit 1; }
-          mix run -e '
-            unless Grafi.NIF.available?(), do: Mix.raise("the published NIF did not load")
-            g = Grafi.Generators.erdos_renyi(600, 0.01, seed: 1)
-            sum = g |> Grafi.Algo.Centrality.pagerank(engine: :nif) |> Map.values() |> Enum.sum()
-            if abs(sum - 1.0) > 1.0e-9, do: Mix.raise("pagerank sums to #{sum}")
-          '
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$src" --clobber \
+            --pattern checksum.exs --pattern checksum-Elixir.Grafi.NIF.Rust.exs
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        if: ${{ !matrix.musl }}
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+
+      - name: Consume the published release
+        if: ${{ !matrix.musl }}
+        run: |
+          .github/scripts/verify-published-consumer.sh \
+            "$RUNNER_TEMP/grafi_src" "$RUNNER_TEMP/consumer" igraph
+
+      - name: Consume the published release (Alpine)
+        if: ${{ matrix.musl }}
+        run: |
+          source .github/build-images.env
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+            -v "$RUNNER_TEMP/grafi_src:$RUNNER_TEMP/grafi_src:ro" \
+            "$ELIXIR_ALPINE" sh -c '
+              set -eu
+              apk add --no-cache bash make >/dev/null
+              mix local.hex --force >/dev/null
+              mix local.rebar --force >/dev/null
+              exec "$@"
+            ' sh "$GITHUB_WORKSPACE/.github/scripts/verify-published-consumer.sh" \
+            "$RUNNER_TEMP/grafi_src" /tmp/consumer
 
   # The Hex package goes out only once the release exists and every target
   # has loaded the published artefact. HEX_API_KEY lives in the `hex`
@@ -351,29 +512,49 @@ jobs:
         with:
           persist-credentials: false
 
-      # The package ships the checksum.exs the upload job wrote from the build
-      # jobs' bytes and attached to the release. It must name exactly the four
-      # artefacts, and every published artefact must still match it.
-      # (`mix compile` can't check this: on a mismatch elixir_make falls back
-      # to a source build and succeeds.)
-      - name: Fetch checksum.exs and verify the published artefacts
+      # Pin the Hex package's checksum files to the exact bytes built by the
+      # `upload` job in this workflow run (not re-fetched from GitHub Releases),
+      # then verify every published release asset against them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: .
+
+      - name: Verify the published artefacts against the built checksum files
         env:
           TAG: ${{ github.ref_name }}
         run: |
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          curl -fsSL -o checksum.exs "$base/checksum.exs"
-          cat checksum.exs
-          entries=$(grep -c '=> "sha256:' checksum.exs)
-          [ "$entries" -eq 4 ] || { echo "expected 4 checksum entries, got $entries" >&2; exit 1; }
+          version=${TAG#v}
+          # verify FILE EXPECTED_ENTRIES NAME...
+          verify() {
+            local file=$1 count=$2 name expected actual entries
+            shift 2
+            test -s "$file" || { echo "missing $file from upload artifact" >&2; exit 1; }
+            cat "$file"
+            entries=$(grep -c '=> "sha256:' "$file")
+            [ "$entries" -eq "$count" ] || { echo "$file: expected $count entries, got $entries" >&2; exit 1; }
+            for name in "$@"; do
+              expected=$(grep -F "\"${name}\"" "$file" | sed -n 's/.*"sha256:\([0-9a-f]*\)".*/\1/p')
+              [ -n "$expected" ] || { echo "$file has no entry for $name" >&2; exit 1; }
+              curl -fsSL -o "$RUNNER_TEMP/artefact.tar.gz" "$base/$name"
+              actual=$(sha256sum "$RUNNER_TEMP/artefact.tar.gz" | cut -d' ' -f1)
+              [ "$actual" = "$expected" ] || { echo "$name: published $actual, $file $expected" >&2; exit 1; }
+              echo "ok $name $actual"
+            done
+          }
+          igraph=()
           for target in x86_64-linux-gnu aarch64-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
-            name="grafi-nif-2.17-${target}-${TAG#v}.tar.gz"
-            expected=$(grep -F "\"${name}\"" checksum.exs | sed -n 's/.*"sha256:\([0-9a-f]*\)".*/\1/p')
-            [ -n "$expected" ] || { echo "checksum.exs has no entry for $name" >&2; exit 1; }
-            curl -fsSL -o "$RUNNER_TEMP/artefact.tar.gz" "$base/$name"
-            actual=$(sha256sum "$RUNNER_TEMP/artefact.tar.gz" | cut -d' ' -f1)
-            [ "$actual" = "$expected" ] || { echo "$name: published $actual, checksum.exs $expected" >&2; exit 1; }
-            echo "ok $name $actual"
+            igraph+=("grafi-nif-2.17-${target}-${version}.tar.gz")
           done
+          rust=()
+          for target in aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            rust+=("libgrafi_rs-v${version}-nif-2.17-${target}.so.tar.gz")
+          done
+          verify checksum.exs 4 "${igraph[@]}"
+          verify checksum-Elixir.Grafi.NIF.Rust.exs 6 "${rust[@]}"
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:

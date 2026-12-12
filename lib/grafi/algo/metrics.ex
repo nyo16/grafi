@@ -21,6 +21,7 @@ defmodule Grafi.Algo.Metrics do
   alias Grafi.Algo.Neighborhood
   alias Grafi.Args
   alias Grafi.Graph
+  alias Grafi.NIF
 
   # ── Triangle counts ──────────────────────────────────────────────────
 
@@ -276,7 +277,7 @@ defmodule Grafi.Algo.Metrics do
   """
   @spec eccentricities(Graph.t(), keyword()) :: %{any() => number() | :infinity}
   def eccentricities(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false, connected: :ignore)
+    opts = Keyword.validate!(opts, weighted: false, connected: :ignore, engine: :auto)
     all_eccentricities(g, opts)
   end
 
@@ -298,7 +299,7 @@ defmodule Grafi.Algo.Metrics do
   """
   @spec diameter(Graph.t(), keyword()) :: number() | :infinity
   def diameter(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false, connected: :strict)
+    opts = Keyword.validate!(opts, weighted: false, connected: :strict, engine: :auto)
     g |> all_eccentricities(opts) |> aggregate_extrema(&Enum.max/1, :infinity)
   end
 
@@ -317,7 +318,7 @@ defmodule Grafi.Algo.Metrics do
   """
   @spec radius(Graph.t(), keyword()) :: number() | :infinity
   def radius(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false, connected: :strict)
+    opts = Keyword.validate!(opts, weighted: false, connected: :strict, engine: :auto)
     g |> all_eccentricities(opts) |> aggregate_extrema(&Enum.min/1, :infinity)
   end
 
@@ -336,7 +337,7 @@ defmodule Grafi.Algo.Metrics do
   """
   @spec center(Graph.t(), keyword()) :: [any()]
   def center(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false, connected: :strict)
+    opts = Keyword.validate!(opts, weighted: false, connected: :strict, engine: :auto)
     ecc = all_eccentricities(g, opts)
     r = aggregate_extrema(ecc, &Enum.min/1, :infinity)
     for {v, e} <- ecc, e == r, do: v
@@ -357,7 +358,7 @@ defmodule Grafi.Algo.Metrics do
   """
   @spec periphery(Graph.t(), keyword()) :: [any()]
   def periphery(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false, connected: :strict)
+    opts = Keyword.validate!(opts, weighted: false, connected: :strict, engine: :auto)
     ecc = all_eccentricities(g, opts)
     d = aggregate_extrema(ecc, &Enum.max/1, :infinity)
     for {v, e} <- ecc, e == d, do: v
@@ -366,8 +367,24 @@ defmodule Grafi.Algo.Metrics do
   # ── Internal helpers ─────────────────────────────────────────────────
 
   defp all_eccentricities(g, opts) do
+    Args.engine!(opts)
     {weighted?, strict?} = distance_opts!(g, opts)
-    Map.new(Graph.vertices(g), &{&1, vertex_eccentricity(g, &1, weighted?, strict?)})
+
+    if Graph.num_vertices(g) == 0 do
+      %{}
+    else
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, nif} ->
+          {_idx, csr} = Graph.to_csr(g)
+          NIF.by_vertex(csr, NIF.call!(nif.nif_eccentricities(csr, weighted?, strict?)))
+
+        :elixir ->
+          Map.new(Graph.vertices(g), &{&1, vertex_eccentricity(g, &1, weighted?, strict?)})
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
+    end
   end
 
   # Typed checks for the validated distance options. Weighted distances run

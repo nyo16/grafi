@@ -1,6 +1,6 @@
 defmodule Grafi.NIFError do
   @moduledoc """
-  Raised when the igraph NIF fails in a function whose contract has no error
+  Raised when a native NIF fails in a function whose contract has no error
   return, such as `Grafi.Algo.Centrality.pagerank/2`.
 
   `reason` is the normalized reason from `Grafi.NIF.call/1`: an atom such as
@@ -11,5 +11,5 @@ defmodule Grafi.NIFError do
   defexception [:reason]
 
   @impl true
-  def message(%__MODULE__{reason: reason}), do: "igraph NIF call failed: #{inspect(reason)}"
+  def message(%__MODULE__{reason: reason}), do: "NIF call failed: #{inspect(reason)}"
 end

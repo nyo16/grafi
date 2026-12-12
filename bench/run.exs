@@ -3,6 +3,7 @@
 #   mix bench                  # every complexity scenario (timing table)
 #   mix bench kcore hungarian  # only scenarios whose id contains a word
 #   mix bench engines          # NIF vs Elixir (Benchee), needs the NIF
+#   mix bench rust-only        # Rust-only NIFs vs Elixir (Batches A/B/C)
 #
 # Complexity scenarios time each algorithm the algo-correctness-perf plan
 # fixes, at two sizes, so a fix shows as a before/after table (recorded in
@@ -16,6 +17,7 @@ defmodule Grafi.Bench do
   alias Grafi.{DAG, Generators, Graph, Layout}
 
   alias Grafi.Algo.{
+    APSP,
     Centrality,
     Cliques,
     Community,
@@ -26,6 +28,7 @@ defmodule Grafi.Bench do
     KShortestPath,
     LinkPrediction,
     Matching,
+    MaxFlow,
     Metrics,
     ShortestPath
   }
@@ -199,8 +202,10 @@ defmodule Grafi.Bench do
 
   # ── Engines (Benchee) ───────────────────────────────────────────────────
 
-  def run_engines do
-    unless Grafi.NIF.available?(), do: Mix.raise("the engines group needs the NIF")
+  def run_engines(filters \\ []) do
+    native = Enum.filter([:rust, :igraph], &Grafi.NIF.available?/1)
+    if native == [], do: Mix.raise("the engines group needs at least one native NIF")
+    engines = native ++ [:elixir]
 
     inputs = %{
       "1k" => random_graph(1_000, 5, :directed),
@@ -214,13 +219,18 @@ defmodule Grafi.Bench do
             {"closeness", &Centrality.closeness/2},
             {"scc", &Cycles.strongly_connected_components/2}
           ],
-          engine <- [:nif, :elixir],
+          filters == [] or Enum.any?(filters, &String.contains?(name, &1)),
+          engine <- engines,
           into: %{},
           do: {"#{name} #{engine}", fn g -> fun.(g, engine: engine) end}
 
     dijkstra =
-      for engine <- [:nif, :elixir], into: %{} do
-        {"dijkstra #{engine}", fn g -> ShortestPath.dijkstra(g, 0, 999, engine: engine) end}
+      if filters == [] or Enum.any?(filters, &String.contains?("dijkstra", &1)) do
+        for engine <- engines, into: %{} do
+          {"dijkstra #{engine}", fn g -> ShortestPath.dijkstra(g, 0, 999, engine: engine) end}
+        end
+      else
+        %{}
       end
 
     Benchee.run(Map.merge(jobs, dijkstra),
@@ -230,9 +240,50 @@ defmodule Grafi.Bench do
       print: [configuration: false]
     )
   end
+
+  def run_rust_only(filters \\ []) do
+    unless Grafi.NIF.available?(:rust) do
+      Mix.raise("the rust-only group needs the Rust NIF")
+    end
+
+    g_1k_dir = random_graph(1_000, 5, :directed)
+    g_2k_und = random_graph(2_000, 3, :undirected)
+    g_10k_dir = random_graph(10_000, 5, :directed)
+    g_10k_und = random_graph(10_000, 3, :undirected)
+    g_grid40 = Generators.grid(40, 40, type: :undirected)
+    g_er200 = Generators.erdos_renyi(200, 0.35, seed: 1, type: :undirected)
+    g_200 = random_graph(200, 6, :directed)
+
+    cases = [
+      {"harmonic_1k", fn e -> Centrality.harmonic(g_1k_dir, weighted: false, engine: e) end},
+      {"diameter_2k", fn e -> Metrics.diameter(g_2k_und, weighted: false, engine: e) end},
+      {"hits_10k", fn e -> Centrality.hits(g_10k_dir, engine: e) end},
+      {"katz_10k", fn e -> Centrality.katz(g_10k_dir, engine: e) end},
+      {"eigenvector_10k",
+       fn e -> Centrality.eigenvector(g_10k_und, weighted: true, engine: e) end},
+      {"yen_grid40", fn e -> KShortestPath.yen(g_grid40, {0, 0}, {39, 39}, 10, engine: e) end},
+      {"count_cliques_er200", fn e -> Cliques.count_cliques(g_er200, engine: e) end},
+      {"dinic_1k", fn e -> MaxFlow.dinic(g_1k_dir, 0, 999, engine: e) end},
+      {"floyd_warshall_200", fn e -> APSP.floyd_warshall(g_200, engine: e) end},
+      {"johnson_200", fn e -> APSP.johnson(g_200, engine: e) end},
+      {"transitive_closure_200", fn e -> APSP.transitive_closure(g_200, engine: e) end}
+    ]
+
+    IO.puts("| algorithm | elixir ms | rust ms | speedup |")
+    IO.puts("|---|---|---|---|")
+
+    for {name, fun} <- cases,
+        filters == [] or Enum.any?(filters, &String.contains?(name, &1)) do
+      ex = once(fn -> fun.(:elixir) end)
+      rs = once(fn -> fun.(:rust) end)
+      speedup = if is_number(ex) and is_number(rs) and rs > 0, do: Float.round(ex / rs, 1), else: 0
+      IO.puts("| #{name} | #{format(ex)} | #{format(rs)} | #{speedup}x |")
+    end
+  end
 end
 
 case System.argv() do
-  ["engines"] -> Grafi.Bench.run_engines()
+  ["engines" | filters] -> Grafi.Bench.run_engines(filters)
+  ["rust-only" | filters] -> Grafi.Bench.run_rust_only(filters)
   filters -> Grafi.Bench.run_complexity(filters)
 end

@@ -15,9 +15,12 @@
 set -euo pipefail
 
 out=${1:?usage: build-release-nif.sh OUT_DIR}
-out=$(cd "$(dirname "$out")" && pwd)/$(basename "$out")
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 igraph_prefix="$out/igraph"
+# shellcheck source=../build-images.env
+source "$root/.github/build-images.env"
 
 erts_include=$(erl -noshell -eval \
   'io:format("~s/erts-~s/include", [code:root_dir(), erlang:system_info(version)]), halt().')
@@ -34,13 +37,11 @@ make -B MIX_APP_PATH="$out" IGRAPH_DIR="$igraph_prefix" IGRAPH_STATIC=1 GRAFI_RE
 EOF
 )
 
-mkdir -p "$out"
-
 case "$(uname -s)" in
   Linux)
     case "$(uname -m)" in
-      x86_64) image="quay.io/pypa/manylinux_2_28_x86_64@sha256:7e41b1c7fd64dfc69703a1124b43c404382973ee06ec5d764b85c34d2221fded" ;;
-      aarch64) image="quay.io/pypa/manylinux_2_28_aarch64@sha256:54b271d9562a3686298880df05367909e949ed317e7b1b79b59c696d75f78676" ;;
+      x86_64) image="$MANYLINUX_2_28_X86_64" ;;
+      aarch64) image="$MANYLINUX_2_28_AARCH64" ;;
       *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
     esac
     erts_root=$(dirname "$(dirname "$erts_include")")

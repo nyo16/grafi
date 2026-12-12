@@ -6,6 +6,75 @@ All notable changes to Grafi are documented here, following
 
 ## [Unreleased]
 
+### Changed / Breaking
+- **Precompiled Rust NIF on by default.** A default install of a released
+  version now downloads a checksum-verified Rust NIF artefact from GitHub at
+  compile time (no Rust toolchain, C compiler or igraph required; permissive
+  Apache-2.0/MIT/ISC/Unicode-3.0 licences). Opt out at compile time with
+  `config :grafi, rust_nif: false`, or supply a cache directory via
+  `RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH`. A failed download or load never
+  breaks compilation or release boot and falls back to other engines.
+- **Engine preference.** When both native engines are loaded, `:auto` and
+  `:nif` now prefer `:rust` over `:igraph` (`config :grafi,
+  native_preference: [:rust, :igraph]`). Under `:auto`/`:nif`, existing
+  igraph users will see Elixir-matching semantics on the Rust engine:
+  - VF2 on graphs with self-loops succeeds (mapping pattern loops onto host
+    loops) instead of returning `{:error, {:igraph, ...}}` / raising
+    `Grafi.NIFError`, and multigraph VF2 treats parallel edges as a single
+    adjacency instead of matching edge multiplicities.
+  - Betweenness centrality on multigraphs counts each neighbour once (using
+    the lightest parallel edge when weighted) rather than counting parallel
+    edges as distinct shortest paths.
+  - Community detection produces deterministic partitions that may differ in
+    membership from igraph (with comparable modularity), and PageRank uses
+    power iteration (within `1e-8` of PRPACK).
+  Pass `engine: :igraph` or set `config :grafi, native_preference: [:igraph, :rust]`
+  to keep igraph first.
+- **`Grafi.NIF.engine/3` return type & config validation.** Now returns
+  `{:native, module}` (`Grafi.NIF.Rust` or `Grafi.NIF`), `:elixir`, or
+  `{:error, :nif_not_available}` instead of `:nif`. `Grafi.NIF.available?/0`
+  checks whether any engine in `native_preference` is loaded and enabled;
+  invalid `native_preference` configurations raise `ArgumentError`.
+- **Compile-time dependency.** Added `{:rustler_precompiled, "~> 0.10.1", runtime: false}`
+  (and optional `{:rustler, "~> 0.38", runtime: false}` for source builds).
+- **Single-pair `Grafi.Algo.ShortestPath.dijkstra/4` under `:auto`.** Stays
+  in pure Elixir because full-graph CSR conversion makes both native engines
+  slower than Elixir's early-exit search; explicit `engine: :nif | :rust |
+  :igraph` still dispatches natively.
+
+### Added
+- **Rust native engine (`Grafi.NIF.Rust`, crate `native/grafi_rs`)** with
+  full parity across all 15 NIF functions on dirty CPU schedulers:
+  - PageRank, single-pair Dijkstra, Brandes betweenness (weighted and
+    unweighted), closeness, iterative Tarjan SCC, acyclicity, and
+    deterministic Kahn topological sort.
+  - Deterministic multi-level Louvain, Leiden (Modularity and CPM objectives
+    with guaranteed connected communities), and fast label propagation —
+    community detection now works out of the box without installing igraph
+    or opting into GPL artefacts.
+  - Iterative, deadline-bounded VF2 (sub)graph isomorphism and
+    sub-isomorphism counting matching the Elixir engine's semantics on
+    multigraphs and self-loops.
+- **Additional Rust-only NIF acceleration (beyond igraph parity)** with
+  `:engine` option support and automatic routing via `engines: [:rust]`:
+  - Centrality & metrics: `harmonic/2`, `hits/2`, `katz/2`,
+    `eigenvector/2`, `eccentricities/2`, `diameter/2`, `radius/2`,
+    `center/2`, and `periphery/2`.
+  - Search & cliques: `yen/5` (K-shortest loopless paths),
+    `maximal_cliques/2`, `maximum_clique/2`, `clique_number/2`, and
+    `count_cliques/2` (iterative Tomita-pivoted Bron–Kerbosch).
+  - Flow & all-pairs shortest paths: iterative Dinic `dinic/4`,
+    `max_flow/4`, and `min_cut/4`, plus `floyd_warshall/2`,
+    `floyd_warshall_with_paths/2`, `johnson/2`, and
+    `transitive_closure/2`.
+- **Per-engine selection & inspection:** `engine: :rust | :igraph` on all
+  NIF-capable functions, `Grafi.NIF.available?/1`, and `config :grafi,
+  native_preference`.
+- **Precompiled musl/Alpine targets** (`x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl`) for the Rust NIF alongside glibc Linux and
+  macOS, plus `LICENSES/RUST-THIRD-PARTY.md` and
+  `checksum-Elixir.Grafi.NIF.Rust.exs`.
+
 ## [0.1.0] - 2026-11-08
 
 > **First published release.** "Breaking" and "Fixed" entries are relative

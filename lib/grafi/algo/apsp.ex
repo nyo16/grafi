@@ -11,7 +11,9 @@ defmodule Grafi.Algo.APSP do
   """
 
   alias Grafi.Algo.ShortestPath
+  alias Grafi.Args
   alias Grafi.Graph
+  alias Grafi.NIF
 
   @typedoc "Sparse distance matrix: from => %{to => distance}."
   @type dist_matrix :: %{any() => %{any() => number()}}
@@ -27,6 +29,11 @@ defmodule Grafi.Algo.APSP do
   Handles negative edges. Returns `{:error, :negative_cycle}` if any negative
   cycle exists (detected via `dist[v][v] < 0`).
 
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, uses the Rust NIF whenever available, else pure Elixir.
+
   ## Examples
 
       iex> g = Grafi.new() |> Grafi.add_edges([
@@ -38,11 +45,24 @@ defmodule Grafi.Algo.APSP do
       iex> d[:a][:c]
       3.0
   """
-  @spec floyd_warshall(Graph.t()) :: {:ok, dist_matrix()} | {:error, :negative_cycle}
-  def floyd_warshall(%Graph{} = g) do
-    case do_floyd_warshall(g, false) do
-      {:error, :negative_cycle} -> {:error, :negative_cycle}
-      {:ok, dists, _preds} -> {:ok, dists}
+  @spec floyd_warshall(Graph.t(), keyword()) ::
+          {:ok, dist_matrix()} | {:error, :negative_cycle | :nif_not_available}
+  def floyd_warshall(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
+
+    case NIF.engine(g, opts, engines: [:rust], prefer: :nif) do
+      {:native, nif} ->
+        floyd_warshall_native(nif, g, false)
+
+      :elixir ->
+        case do_floyd_warshall(g, false) do
+          {:error, :negative_cycle} -> {:error, :negative_cycle}
+          {:ok, dists, _preds} -> {:ok, dists}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -50,7 +70,12 @@ defmodule Grafi.Algo.APSP do
   Floyd-Warshall variant that also records predecessors for path reconstruction.
 
   Returns `{:ok, dists, preds}` where `preds[from][to]` is the predecessor of
-  `to` on the shortest path starting at `from`. Pair `to reconstruct_path/3`.
+  `to` on the shortest path starting at `from`. Pair with `reconstruct_path/3`.
+
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, uses the Rust NIF whenever available, else pure Elixir.
 
   ## Examples
 
@@ -63,9 +88,18 @@ defmodule Grafi.Algo.APSP do
       iex> Grafi.Algo.APSP.reconstruct_path(p, :a, :c)
       {:ok, [:a, :b, :c]}
   """
-  @spec floyd_warshall_with_paths(Graph.t()) ::
-          {:ok, dist_matrix(), pred_matrix()} | {:error, :negative_cycle}
-  def floyd_warshall_with_paths(%Graph{} = g), do: do_floyd_warshall(g, true)
+  @spec floyd_warshall_with_paths(Graph.t(), keyword()) ::
+          {:ok, dist_matrix(), pred_matrix()} | {:error, :negative_cycle | :nif_not_available}
+  def floyd_warshall_with_paths(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
+
+    case NIF.engine(g, opts, engines: [:rust], prefer: :nif) do
+      {:native, nif} -> floyd_warshall_native(nif, g, true)
+      :elixir -> do_floyd_warshall(g, true)
+      {:error, _} = error -> error
+    end
+  end
 
   @doc """
   Reconstructs the shortest path `from -> to` from a predecessor matrix
@@ -127,6 +161,11 @@ defmodule Grafi.Algo.APSP do
   if Bellman-Ford detects a negative cycle reachable from the virtual source
   (i.e. anywhere in the graph).
 
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, uses the Rust NIF whenever available, else pure Elixir.
+
   ## Examples
 
       iex> g = Grafi.new() |> Grafi.add_edges([
@@ -138,8 +177,20 @@ defmodule Grafi.Algo.APSP do
       iex> d[:a][:c]
       -1.0
   """
-  @spec johnson(Graph.t()) :: {:ok, dist_matrix()} | {:error, :negative_cycle}
-  def johnson(%Graph{} = g) do
+  @spec johnson(Graph.t(), keyword()) ::
+          {:ok, dist_matrix()} | {:error, :negative_cycle | :nif_not_available}
+  def johnson(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
+
+    case NIF.engine(g, opts, engines: [:rust], prefer: :nif) do
+      {:native, nif} -> johnson_native(nif, g)
+      :elixir -> johnson_elixir(g)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp johnson_elixir(g) do
     vs = Graph.vertices(g)
 
     # Virtual source `:"$johnson_src"` connected to every real vertex with a
@@ -185,6 +236,11 @@ defmodule Grafi.Algo.APSP do
   Implemented via BFS from each vertex — cheaper than running APSP when only
   reachability is needed.
 
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, uses the Rust NIF whenever available, else pure Elixir.
+
   ## Examples
 
       iex> g = Grafi.new() |> Grafi.add_edges([{:a, :b}, {:b, :c}])
@@ -194,10 +250,101 @@ defmodule Grafi.Algo.APSP do
       iex> MapSet.to_list(tc[:c])
       [:c]
   """
-  @spec transitive_closure(Graph.t()) :: %{any() => MapSet.t()}
-  def transitive_closure(%Graph{} = g) do
-    Map.new(Graph.vertices(g), fn v ->
-      {v, Grafi.Algo.Traversal.reachable_from(g, v)}
+  @spec transitive_closure(Graph.t(), keyword()) :: %{any() => MapSet.t()}
+  def transitive_closure(%Graph{} = g, opts \\ []) do
+    opts = Keyword.validate!(opts, engine: :auto)
+    Args.engine!(opts)
+
+    case NIF.engine(g, opts, engines: [:rust], prefer: :nif) do
+      {:native, nif} ->
+        transitive_closure_native(nif, g)
+
+      :elixir ->
+        Map.new(Graph.vertices(g), fn v ->
+          {v, Grafi.Algo.Traversal.reachable_from(g, v)}
+        end)
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+    end
+  end
+
+  # ── Internal: Native APSP helpers ─────────────────────────────────────
+
+  defp floyd_warshall_native(nif, g, record_preds?) do
+    if Graph.num_vertices(g) == 0 do
+      if record_preds?, do: {:ok, %{}, %{}}, else: {:ok, %{}}
+    else
+      {_idx, csr} = Graph.to_csr(g)
+
+      case NIF.call(nif.nif_floyd_warshall(csr, record_preds?)) do
+        {:ok, dist_rows} ->
+          {:ok, decode_dist_matrix(dist_rows, csr.vertices)}
+
+        {:ok, dist_rows, pred_rows} ->
+          {:ok, decode_dist_matrix(dist_rows, csr.vertices),
+           decode_pred_matrix(pred_rows, csr.vertices)}
+
+        {:error, :negative_cycle} ->
+          {:error, :negative_cycle}
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
+    end
+  end
+
+  defp johnson_native(nif, g) do
+    if Graph.num_vertices(g) == 0 do
+      {:ok, %{}}
+    else
+      {_idx, csr} = Graph.to_csr(g)
+
+      case NIF.call(nif.nif_johnson(csr)) do
+        {:ok, dist_rows} ->
+          {:ok, decode_dist_matrix(dist_rows, csr.vertices)}
+
+        {:error, :negative_cycle} ->
+          {:error, :negative_cycle}
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
+    end
+  end
+
+  defp transitive_closure_native(nif, g) do
+    if Graph.num_vertices(g) == 0 do
+      %{}
+    else
+      {_idx, csr} = Graph.to_csr(g)
+      verts = csr.vertices
+
+      csr
+      |> nif.nif_transitive_closure()
+      |> NIF.call!()
+      |> Enum.with_index()
+      |> Map.new(fn {indices, i} ->
+        {elem(verts, i), MapSet.new(indices, &elem(verts, &1))}
+      end)
+    end
+  end
+
+  defp decode_dist_matrix(rows, verts) do
+    rows
+    |> Enum.with_index()
+    |> Map.new(fn {pairs, i} ->
+      row = Map.new(pairs, fn {j, d} -> {elem(verts, j), d} end)
+      {elem(verts, i), row}
+    end)
+  end
+
+  defp decode_pred_matrix(rows, verts) do
+    rows
+    |> Enum.with_index()
+    |> Map.new(fn {pairs, i} ->
+      row = Map.new(pairs, fn {j, p} -> {elem(verts, j), elem(verts, p)} end)
+      {elem(verts, i), row}
     end)
   end
 

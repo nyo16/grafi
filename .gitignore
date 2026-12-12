@@ -22,3 +22,6 @@ erl_crash.dump
 /grafi-*/
 # Release scripts' local output (elixir_make cache when run in-tree)
 /elixir_make_cache/
+# Rust NIF: cargo's build directory and the library copied next to the beams
+/native/grafi_rs/target/
+/priv/native/

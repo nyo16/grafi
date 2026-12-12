@@ -1,5 +1,5 @@
 defmodule Grafi.Algo.ShortestPath do
-  @moduledoc "Dijkstra, Bellman-Ford, A* — with igraph NIF acceleration."
+  @moduledoc "Dijkstra, Bellman-Ford, A* — with native NIF acceleration (Rust or igraph)."
 
   alias Grafi.Algo.MinHeap
   alias Grafi.Args
@@ -20,10 +20,11 @@ defmodule Grafi.Algo.ShortestPath do
   costs only the part of the graph closer to `source` than it.
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`. With `:auto`,
-      graphs above the configured `:nif_threshold` (default `500` vertices) run
-      in igraph on a dirty scheduler. `engine: :nif` without the NIF returns
-      `{:error, :nif_not_available}`.
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      With `:auto`, single-pair Dijkstra stays in Elixir because converting the
+      entire graph to CSR costs more than the early-exit search. Pass
+      `engine: :nif`, `:rust` or `:igraph` to run it natively on a dirty
+      scheduler (`{:error, :nif_not_available}` when missing).
 
   Unknown options raise `ArgumentError`.
   """
@@ -47,18 +48,18 @@ defmodule Grafi.Algo.ShortestPath do
         {:error, :negative_weight}
 
       true ->
-        case NIF.engine(g, opts) do
-          :nif -> dijkstra_nif(g, source, target)
+        case NIF.engine(g, opts, prefer: :elixir) do
+          {:native, nif} -> dijkstra_native(nif, g, source, target)
           :elixir -> dijkstra_elixir(g, source, target)
           {:error, _} = error -> error
         end
     end
   end
 
-  defp dijkstra_nif(g, source, target) do
+  defp dijkstra_native(nif, g, source, target) do
     {idx, csr} = Graph.to_csr(g)
 
-    case NIF.call(NIF.nif_dijkstra(csr, Map.fetch!(idx, source), Map.fetch!(idx, target))) do
+    case NIF.call(nif.nif_dijkstra(csr, Map.fetch!(idx, source), Map.fetch!(idx, target))) do
       {:ok, path_indices, dist} -> {:ok, {Enum.map(path_indices, &elem(csr.vertices, &1)), dist}}
       :no_path -> {:error, :no_path}
       other -> other

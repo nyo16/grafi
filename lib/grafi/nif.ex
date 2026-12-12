@@ -1,19 +1,34 @@
 defmodule Grafi.NIF do
   @moduledoc """
   Bridge to the igraph C++ NIF, plus the dispatcher that decides per call
-  whether an algorithm runs natively or in pure Elixir.
+  which engine runs an algorithm.
+
+  ## Engines
+
+    * **Rust** (`Grafi.NIF.Rust`) — Grafi's own implementations, under the
+      project's licence. Precompiled, on by default.
+    * **igraph** (this module) — a C++ bridge to igraph. Built from source
+      when igraph is installed; its precompiled build is opt-in because it
+      is GPL (see `NOTICE`).
+    * **Elixir** — always available.
 
   ## Engine selection
 
-  Every NIF-capable function accepts `engine: :auto | :nif | :elixir`:
+  Every NIF-capable function accepts
+  `engine: :auto | :nif | :rust | :igraph | :elixir`:
 
-    * `:auto` (default) — the NIF runs when `available?/0` is `true` and the
+    * `:auto` (default) — a native engine runs when one is available and the
       graph has more than `config :grafi, nif_threshold` vertices (default
-      `500`). Isomorphism and community detection use the NIF whenever it is
-      available, regardless of size.
-    * `:nif` — always the NIF. When it is unavailable the function reports
+      `500`). Isomorphism and community detection use a native engine
+      whenever one is available, regardless of size; single-pair
+      `Grafi.Algo.ShortestPath.dijkstra/4` stays in Elixir because converting
+      the whole graph to CSR costs more than the search.
+    * `:nif` — always a native engine: the first available one in
+      `native_preference`. When none is available the function reports
       `:nif_not_available` (an `{:error, :nif_not_available}` return, or a
       `Grafi.NIFError` for functions without an error return).
+    * `:rust`, `:igraph` — always that engine; `:nif_not_available` when it
+      is not loaded.
     * `:elixir` — always pure Elixir. Algorithms without an Elixir
       implementation (Louvain, Leiden, label propagation) return
       `{:error, :nif_not_available}`.
@@ -23,22 +38,28 @@ defmodule Grafi.NIF do
   ## Configuration
 
       config :grafi,
-        nif_threshold: 500,     # :auto uses the NIF above this many vertices
-        nif_enabled: true,      # false disables NIF dispatch entirely
-        vf2_timeout: :infinity  # isomorphism budget (ms); set finite for untrusted input
+        nif_threshold: 500,                  # :auto goes native above this many vertices
+        nif_enabled: true,                   # false disables both native engines
+        native_preference: [:rust, :igraph], # the order :auto and :nif try them in
+        vf2_timeout: :infinity               # isomorphism budget (ms); set finite for untrusted input
 
   The defaults live in the `:grafi` application environment. See
   `Grafi.Algo.Isomorphism` "Timeouts" for how `vf2_timeout` applies.
 
-  The native library is optional: if igraph was missing at build time or the
-  library fails to load, every algorithm with an Elixir implementation keeps
-  working. All NIFs except the O(1) load probe run on dirty CPU schedulers.
+  Two more keys are read when Grafi is compiled: `rust_nif: false` leaves the
+  Rust engine out (see `Grafi.NIF.Rust`), and `precompiled_nif: true` opts in
+  to the precompiled igraph library.
+
+  Both native libraries are optional: if one is missing or fails to load,
+  the other engines keep working. All NIFs except the O(1) load probes run
+  on dirty CPU schedulers.
   """
 
   require Logger
 
   alias Grafi.Args
   alias Grafi.Graph
+  alias Grafi.NIF.Rust
 
   @on_load :load_nif
   @available_key {__MODULE__, :available}
@@ -48,8 +69,17 @@ defmodule Grafi.NIF do
   # `elixir -pa ebin` without starting the application).
   @default_nif_threshold 500
   @default_nif_enabled true
+  @default_native_preference [:rust, :igraph]
 
-  @type engine :: :nif | :elixir
+  @typedoc "A native engine, as named in `engine:` and `native_preference`."
+  @type native :: :rust | :igraph
+
+  @typedoc """
+  What `engine/3` selects: pure Elixir, or the module whose `nif_*` functions
+  to call (`Grafi.NIF.Rust` or `Grafi.NIF`; they share names, arities and
+  results).
+  """
+  @type engine :: {:native, module()} | :elixir
 
   @doc false
   @spec load_nif() :: :ok
@@ -73,9 +103,11 @@ defmodule Grafi.NIF do
   # it is not worth a warning.
   defp log_load_failure(reason) do
     if build_skipped?() do
-      Logger.debug("Grafi NIF not built (igraph missing at build time); using pure Elixir")
+      Logger.debug(
+        "Grafi igraph NIF not built (igraph missing at build time); using the other engines."
+      )
     else
-      Logger.warning("Grafi NIF not loaded: #{inspect(reason)}. Using pure Elixir fallback.")
+      Logger.warning("Grafi igraph NIF not loaded: #{inspect(reason)}. Using the other engines.")
     end
   end
 
@@ -87,45 +119,111 @@ defmodule Grafi.NIF do
   end
 
   @doc """
-  Returns `true` if the NIF library is loaded and NIF dispatch is enabled
-  (`config :grafi, nif_enabled: true`, the default).
+  Returns `true` if a native engine listed in `native_preference` is loaded
+  and NIF dispatch is enabled (`config :grafi, nif_enabled: true`, the
+  default).
   """
   @spec available?() :: boolean()
-  def available? do
-    :persistent_term.get(@available_key, false) and
-      Application.get_env(:grafi, :nif_enabled, @default_nif_enabled)
+  def available?, do: match?({:native, _}, pick(native_preference()))
+
+  @doc """
+  Returns `true` if the given native engine is loaded and NIF dispatch is
+  enabled.
+  """
+  @spec available?(native()) :: boolean()
+  def available?(name) when name in [:rust, :igraph] do
+    loaded?(name) and Application.get_env(:grafi, :nif_enabled, @default_nif_enabled)
   end
+
+  defp loaded?(:rust), do: Rust.available?()
+  defp loaded?(:igraph), do: :persistent_term.get(@available_key, false)
 
   @doc """
   Chooses the engine for one call from the caller's `opts[:engine]`.
 
-  Returns `:nif`, `:elixir`, or `{:error, :nif_not_available}` when
-  `engine: :nif` was requested but `available?/0` is `false`.
+  Returns `{:native, module}`, `:elixir`, or `{:error, :nif_not_available}`
+  when a native engine was requested (`:nif`, `:rust` or `:igraph`) and is
+  not available.
 
-  `overrides` tunes the `:auto` rule for a call site:
+  `overrides` describes the call site:
 
-    * `prefer: :nif` — use the NIF whenever it is available, ignoring
-      `:nif_threshold`.
+    * `engines:` — native engines implementing this algorithm, default
+      `[:rust, :igraph]`. Rust-only algorithms pass `engines: [:rust]`.
+    * `prefer: :nif` — with `:auto`, go native whenever an engine is
+      available, ignoring `:nif_threshold`.
+    * `prefer: :elixir` — with `:auto`, stay in Elixir regardless of graph
+      size (used when full-graph CSR conversion outweighs the native speedup).
 
-  Raises `ArgumentError` for an unknown `:engine` value.
+  Raises `ArgumentError` for an unknown `:engine` value, or for a
+  `native_preference` entry that is not `:rust` or `:igraph`.
   """
   @spec engine(Graph.t(), keyword(), keyword()) :: engine() | {:error, :nif_not_available}
   def engine(%Graph{} = g, opts, overrides \\ []) do
+    allowed = Keyword.get(overrides, :engines, [:rust, :igraph])
+
     case Args.engine!(opts) do
-      :auto ->
-        if available?() and auto_nif?(g, overrides), do: :nif, else: :elixir
-
-      :nif ->
-        if available?(), do: :nif, else: {:error, :nif_not_available}
-
       :elixir ->
         :elixir
+
+      :auto ->
+        if auto_native?(g, overrides) do
+          case pick(native_preference(), allowed) do
+            {:native, _} = native -> native
+            {:error, :nif_not_available} -> :elixir
+          end
+        else
+          :elixir
+        end
+
+      :nif ->
+        pick(native_preference(), allowed)
+
+      pinned ->
+        pick([pinned], allowed)
     end
   end
 
-  defp auto_nif?(g, overrides) do
-    Keyword.get(overrides, :prefer) == :nif or
-      Graph.num_vertices(g) > Application.get_env(:grafi, :nif_threshold, @default_nif_threshold)
+  defp native_preference do
+    case Application.get_env(:grafi, :native_preference, @default_native_preference) do
+      names when is_list(names) ->
+        Enum.each(names, &native_module!/1)
+        names
+
+      other ->
+        raise ArgumentError,
+              "expected config :grafi, native_preference to be a list of :rust and :igraph, " <>
+                "got: #{inspect(other)}"
+    end
+  end
+
+  # The first of `names` that is allowed for this call site, loaded and enabled.
+  defp pick(names, allowed \\ [:rust, :igraph]) do
+    Enum.find_value(names, {:error, :nif_not_available}, fn name ->
+      module = native_module!(name)
+      if name in allowed and available?(name), do: {:native, module}
+    end)
+  end
+
+  defp native_module!(:rust), do: Rust
+  defp native_module!(:igraph), do: __MODULE__
+
+  defp native_module!(other) do
+    raise ArgumentError,
+          "expected config :grafi, native_preference to list :rust and :igraph, " <>
+            "got the entry: #{inspect(other)}"
+  end
+
+  defp auto_native?(g, overrides) do
+    case Keyword.get(overrides, :prefer) do
+      :nif ->
+        true
+
+      :elixir ->
+        false
+
+      nil ->
+        Graph.num_vertices(g) > Application.get_env(:grafi, :nif_threshold, @default_nif_threshold)
+    end
   end
 
   @doc """

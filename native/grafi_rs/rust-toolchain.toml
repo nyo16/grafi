@@ -1,0 +1,6 @@
+# The toolchain for CI, release artefacts and contributors using rustup:
+# rustler 0.39's minimum (Cargo.toml `rust-version`). Not part of the Hex
+# package: a consumer forcing a source build uses their own toolchain.
+[toolchain]
+channel = "1.91.1"
+components = ["rustfmt", "clippy"]

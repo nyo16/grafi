@@ -1,33 +1,40 @@
-# nif_availability.exs — report NIF status and which algos dispatch to it.
-# With the default `engine: :auto`, most algorithms use the NIF above
-# :nif_threshold (default 500) when it is available, and pure Elixir otherwise.
-# Pass `engine: :nif` or `engine: :elixir` to force one.
+# nif_availability.exs — report native NIF status and which algos dispatch to it.
+# With the default `engine: :auto`, heavy algorithms use the preferred loaded
+# native engine (Rust by default, or igraph) above :nif_threshold (default 500),
+# and pure Elixir otherwise. Pass `engine: :nif | :rust | :igraph | :elixir` to
+# pin one.
 # Run with: mix run examples/nif_availability.exs
 
 available? = Grafi.NIF.available?()
+rust? = Grafi.NIF.available?(:rust)
+igraph? = Grafi.NIF.available?(:igraph)
 threshold = Application.fetch_env!(:grafi, :nif_threshold)
+preference = Application.fetch_env!(:grafi, :native_preference)
 
-IO.puts("Grafi.NIF.available?  => #{available?}")
-IO.puts("nif_threshold          => #{threshold} vertices")
+IO.puts("Grafi.NIF.available?          => #{available?}")
+IO.puts("Grafi.NIF.available?(:rust)   => #{rust?}")
+IO.puts("Grafi.NIF.available?(:igraph) => #{igraph?}")
+IO.puts("native_preference             => #{inspect(preference)}")
+IO.puts("nif_threshold                 => #{threshold} vertices")
 IO.puts("")
 
 if available? do
-  IO.puts("igraph NIF is loaded. Algorithms above the threshold dispatch to C.")
+  IO.puts("At least one native NIF is loaded; heavy algorithms run on dirty CPU schedulers.")
 else
-  IO.puts("igraph NIF NOT loaded (or nif_enabled: false). All algorithms run in pure Elixir.")
-  IO.puts("Install igraph (see README) and rebuild to enable NIF acceleration.")
+  IO.puts("No native NIF loaded (or nif_enabled: false). All algorithms run in pure Elixir.")
+  IO.puts("See README for precompiled Rust NIF or optional igraph NIF setup.")
 end
 
 IO.puts("")
 IO.puts("Per-algorithm dispatch with engine: :auto (V = num_vertices):\n")
 
 table = [
-  {"Dijkstra (shortest_path)", "NIF if V > #{threshold} and NIF available, else Elixir"},
-  {"PageRank", "NIF (PRPACK) if V > #{threshold} and NIF available, else Elixir"},
-  {"Betweenness / closeness", "NIF if V > #{threshold} and NIF available, else Elixir"},
-  {"SCC / topological sort", "NIF if V > #{threshold} and NIF available, else Elixir"},
-  {"Isomorphism (VF2)", "NIF whenever available, else Elixir backtracking"},
-  {"Louvain / Leiden / LPA", "NIF only — {:error, :nif_not_available} without it"},
+  {"Dijkstra (shortest_path)", "pure Elixir under :auto (pass engine: :rust | :igraph for native)"},
+  {"PageRank", "native NIF if V > #{threshold} and available, else Elixir"},
+  {"Betweenness / closeness", "native NIF if V > #{threshold} and available, else Elixir"},
+  {"SCC / topological sort", "native NIF if V > #{threshold} and available, else Elixir"},
+  {"Isomorphism (VF2)", "native NIF whenever available, else Elixir backtracking"},
+  {"Louvain / Leiden / LPA", "native NIF only — {:error, :nif_not_available} without one"},
   {"BFS / DFS / cycle detection", "always pure Elixir"}
 ]
 

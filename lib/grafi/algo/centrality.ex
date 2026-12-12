@@ -2,11 +2,12 @@ defmodule Grafi.Algo.Centrality do
   @moduledoc """
   Centrality measures: PageRank, betweenness, closeness, degree, and more.
 
-  PageRank, betweenness and closeness accept `engine: :auto | :nif | :elixir`
+  PageRank, betweenness and closeness accept `engine: :auto | :nif | :rust | :igraph | :elixir`
   (see `Grafi.NIF`). With `:auto`, graphs above the configured
-  `:nif_threshold` vertices dispatch to igraph; smaller graphs run in pure
-  Elixir. They raise `Grafi.NIFError` if the NIF fails or `engine: :nif` is
-  unavailable.
+  `:nif_threshold` vertices dispatch to the preferred native engine (Rust by
+  default, or igraph); smaller graphs run in pure Elixir. They raise
+  `Grafi.NIFError` if a native NIF fails or a requested native engine
+  (`:nif`, `:rust`, `:igraph`) is unavailable.
 
   Every function raises `ArgumentError` on an unknown or invalid option.
 
@@ -37,7 +38,8 @@ defmodule Grafi.Algo.Centrality do
   # ── PageRank ──────────────────────────────────────────────────────────
 
   @doc """
-  PageRank via power iteration (Elixir) or PRPACK (igraph NIF).
+  PageRank via weighted power iteration (Elixir and Rust NIF) or PRPACK
+  (igraph NIF).
 
   Edge weights are used (an edge's weight defaults to `1.0`; parallel edges
   add up). The rank of dangling vertices (no outgoing weight) is spread
@@ -51,10 +53,10 @@ defmodule Grafi.Algo.Centrality do
     - `:max_iter` — max iterations (positive integer), default `100`
     - `:tol` — convergence threshold (positive), default `1.0e-6`;
       iteration stops once the L1 change is below `n * tol`
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
 
-  `:max_iter` and `:tol` apply to the Elixir engine only; igraph's
-  PRPACK solver runs to its own convergence.
+  `:max_iter` and `:tol` apply to the Elixir engine only; the native engines
+  run to their own convergence (1e-12 L1 change in Rust, PRPACK in igraph).
 
   Raises `ArgumentError` if an edge weight is negative.
   """
@@ -70,7 +72,7 @@ defmodule Grafi.Algo.Centrality do
     dispatch(
       g,
       opts,
-      &NIF.nif_pagerank(&1, damping, max_iter),
+      & &1.nif_pagerank(&2, damping, min(max_iter, 0x7FFF_FFFF)),
       fn -> pagerank_elixir(g, damping, max_iter, tol) end
     )
   end
@@ -91,11 +93,11 @@ defmodule Grafi.Algo.Centrality do
     - `:weighted` — use edge weights as path lengths, default `false`
       (every edge has length 1)
     - `:normalized` — default `true`
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
 
-  On multigraphs the engines can differ: igraph counts parallel edges as
-  distinct shortest paths, while the Elixir engine counts each neighbour
-  once (using the lightest parallel edge when weighted).
+  On multigraphs the Rust and Elixir engines count each neighbour once (using
+  the lightest parallel edge when weighted), while igraph counts parallel
+  edges as distinct shortest paths.
 
   Raises `ArgumentError` if `weighted: true` and an edge weight is zero or
   negative. Unweighted betweenness ignores weights.
@@ -111,7 +113,7 @@ defmodule Grafi.Algo.Centrality do
     dispatch(
       g,
       opts,
-      &NIF.nif_betweenness(&1, weighted?, normalized?),
+      & &1.nif_betweenness(&2, weighted?, normalized?),
       fn -> betweenness_elixir(g, weighted?, normalized?) end
     )
   end
@@ -128,7 +130,7 @@ defmodule Grafi.Algo.Centrality do
   vertex score `0.0`.
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
 
   Raises `ArgumentError` if an edge weight is zero or negative.
   """
@@ -140,16 +142,16 @@ defmodule Grafi.Algo.Centrality do
 
     if Graph.num_vertices(g) <= 1,
       do: %{},
-      else: dispatch(g, opts, &NIF.nif_closeness/1, fn -> closeness_elixir(g) end)
+      else: dispatch(g, opts, & &1.nif_closeness(&2), fn -> closeness_elixir(g) end)
   end
 
-  # Runs `nif_fun.(csr)` or `elixir_fun.()` according to the selected engine.
-  # NIF results are per-index lists, re-keyed by vertex id.
-  defp dispatch(g, opts, nif_fun, elixir_fun) do
-    case NIF.engine(g, opts) do
-      :nif ->
+  # Runs `native_fun.(nif_module, csr)` or `elixir_fun.()` according to the
+  # selected engine. Native results are per-index lists, re-keyed by vertex id.
+  defp dispatch(g, opts, native_fun, elixir_fun, overrides \\ []) do
+    case NIF.engine(g, opts, overrides) do
+      {:native, nif} ->
         {_idx, csr} = Graph.to_csr(g)
-        NIF.by_vertex(csr, NIF.call!(nif_fun.(csr)))
+        NIF.by_vertex(csr, NIF.call!(native_fun.(nif, csr)))
 
       :elixir ->
         elixir_fun.()
@@ -404,24 +406,43 @@ defmodule Grafi.Algo.Centrality do
   ## Options
     - `:max_iter` — max iterations, default `100`
     - `:tol` — L1 convergence epsilon, default `1.0e-6`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
+      (Rust NIF above `:nif_threshold`, or pure Elixir)
   """
   @spec hits(Graph.t(), keyword()) :: %{
           hubs: %{any() => float()},
           authorities: %{any() => float()}
         }
   def hits(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, max_iter: 100, tol: 1.0e-6)
+    opts = Keyword.validate!(opts, max_iter: 100, tol: 1.0e-6, engine: :auto)
+    Args.engine!(opts)
     {max_iter, tol} = iteration_opts!(opts)
-    vs = Graph.vertices(g)
-    n = length(vs)
 
-    if n == 0 do
+    if Graph.num_vertices(g) == 0 do
       %{hubs: %{}, authorities: %{}}
     else
-      init = Map.new(vs, &{&1, 1.0 / n})
-      ctx = %{vs: vs, in: coefficients(g.in_edges, false), out: coefficients(g.out_edges, false)}
-      {h, a} = do_hits(ctx, init, init, max_iter, tol, 0)
-      %{hubs: h, authorities: a}
+      case NIF.engine(g, opts, engines: [:rust]) do
+        {:native, nif} ->
+          {_idx, csr} = Graph.to_csr(g)
+          {hubs, auths} = NIF.call!(nif.nif_hits(csr, min(max_iter, 0x7FFF_FFFF_FFFF_FFFF), tol))
+          %{hubs: NIF.by_vertex(csr, hubs), authorities: NIF.by_vertex(csr, auths)}
+
+        :elixir ->
+          vs = Graph.vertices(g)
+          init = Map.new(vs, &{&1, 1.0 / length(vs)})
+
+          ctx = %{
+            vs: vs,
+            in: coefficients(g.in_edges, false),
+            out: coefficients(g.out_edges, false)
+          }
+
+          {h, a} = do_hits(ctx, init, init, max_iter, tol, 0)
+          %{hubs: h, authorities: a}
+
+        {:error, reason} ->
+          raise Grafi.NIFError, reason: reason
+      end
     end
   end
 
@@ -452,20 +473,31 @@ defmodule Grafi.Algo.Centrality do
     - `:beta` — exogenous bias, default `1.0`
     - `:max_iter` — max iterations, default `100`
     - `:tol` — L1 convergence epsilon, default `1.0e-6`
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
+      (Rust NIF above `:nif_threshold`, or pure Elixir)
   """
   @spec katz(Graph.t(), keyword()) :: %{any() => float()}
   def katz(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, alpha: 0.1, beta: 1.0, max_iter: 100, tol: 1.0e-6)
+    opts = Keyword.validate!(opts, alpha: 0.1, beta: 1.0, max_iter: 100, tol: 1.0e-6, engine: :auto)
+    Args.engine!(opts)
     alpha = Args.float!(opts, :alpha, 0.1, fn _ -> true end, "a number")
     beta = Args.float!(opts, :beta, 1.0, fn _ -> true end, "a number")
     {max_iter, tol} = iteration_opts!(opts)
-    vs = Graph.vertices(g)
 
-    if vs == [] do
+    if Graph.num_vertices(g) == 0 do
       %{}
     else
-      x0 = Map.new(vs, &{&1, 0.0})
-      do_katz(coefficients(g.in_edges, false), vs, x0, alpha, beta, max_iter, tol, 0)
+      dispatch(
+        g,
+        opts,
+        & &1.nif_katz(&2, alpha, beta, min(max_iter, 0x7FFF_FFFF_FFFF_FFFF), tol),
+        fn ->
+          vs = Graph.vertices(g)
+          x0 = Map.new(vs, &{&1, 0.0})
+          do_katz(coefficients(g.in_edges, false), vs, x0, alpha, beta, max_iter, tol, 0)
+        end,
+        engines: [:rust]
+      )
     end
   end
 
@@ -496,13 +528,16 @@ defmodule Grafi.Algo.Centrality do
     - `:weighted` — use edge weights when summing. Defaults to `true`
       if any edge in the graph has a non-default (`!= 1.0`) weight,
       `false` otherwise.
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
+      (Rust NIF above `:nif_threshold`, or pure Elixir)
 
   Raises `ArgumentError` if weights are used and an edge weight is
   negative (see "Edge weights" above).
   """
   @spec eigenvector(Graph.t(), keyword()) :: %{any() => float()}
   def eigenvector(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, [:weighted, max_iter: 100, tol: 1.0e-6])
+    opts = Keyword.validate!(opts, [:weighted, max_iter: 100, tol: 1.0e-6, engine: :auto])
+    Args.engine!(opts)
     {max_iter, tol} = iteration_opts!(opts)
 
     weighted =
@@ -512,14 +547,20 @@ defmodule Grafi.Algo.Centrality do
 
     if weighted, do: Args.non_negative_weights!(g)
 
-    vs = Graph.vertices(g)
-    n = length(vs)
-
-    if n == 0 do
+    if Graph.num_vertices(g) == 0 do
       %{}
     else
-      init = Map.new(vs, &{&1, 1.0 / :math.sqrt(n)})
-      do_eigen(coefficients(g.in_edges, weighted), vs, init, max_iter, tol, 0)
+      dispatch(
+        g,
+        opts,
+        & &1.nif_eigenvector(&2, weighted, min(max_iter, 0x7FFF_FFFF_FFFF_FFFF), tol),
+        fn ->
+          vs = Graph.vertices(g)
+          init = Map.new(vs, &{&1, 1.0 / :math.sqrt(length(vs))})
+          do_eigen(coefficients(g.in_edges, weighted), vs, init, max_iter, tol, 0)
+        end,
+        engines: [:rust]
+      )
     end
   end
 
@@ -546,17 +587,33 @@ defmodule Grafi.Algo.Centrality do
   ## Options
     - `:weighted` — `true` to use edge weights as path lengths (Dijkstra);
       default `false` (BFS, every edge has length 1)
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`
+      (Rust NIF above `:nif_threshold`, or pure Elixir)
 
   Raises `ArgumentError` if `weighted: true` and an edge weight is negative.
   """
   @spec harmonic(Graph.t(), keyword()) :: %{any() => float()}
   def harmonic(%Graph{} = g, opts \\ []) do
-    opts = Keyword.validate!(opts, weighted: false)
+    opts = Keyword.validate!(opts, weighted: false, engine: :auto)
+    Args.engine!(opts)
     weighted = Args.boolean!(opts, :weighted, false)
     if weighted, do: Args.non_negative_weights!(g)
-    vs = Graph.vertices(g)
 
-    Map.new(vs, fn v ->
+    if Graph.num_vertices(g) == 0 do
+      %{}
+    else
+      dispatch(
+        g,
+        opts,
+        & &1.nif_harmonic(&2, weighted),
+        fn -> harmonic_elixir(g, weighted) end,
+        engines: [:rust]
+      )
+    end
+  end
+
+  defp harmonic_elixir(g, weighted) do
+    Map.new(Graph.vertices(g), fn v ->
       dists = Distances.single_source(g, v, weighted: weighted, source: :exclude)
 
       # A zero-weight edge gives a zero distance, which contributes nothing.

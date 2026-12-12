@@ -29,7 +29,7 @@ defmodule Grafi.DAG do
   Wraps an existing directed graph as a DAG, returning an error if it
   contains a cycle.
 
-  Raises `Grafi.NIFError` if the igraph cycle check fails unexpectedly.
+  Raises `Grafi.NIFError` if a native cycle check fails unexpectedly.
   """
   @spec from_graph(Graph.t()) :: {:ok, t()} | {:error, :has_cycle | :must_be_directed}
   def from_graph(%Graph{type: :undirected}), do: {:error, :must_be_directed}
@@ -158,7 +158,7 @@ defmodule Grafi.DAG do
   Returns a topological ordering of the DAG's vertices via Kahn's algorithm.
 
   The order is deterministic: sources start in vertex term order, and each
-  vertex releases its successors in term order (first in, first out). Both
+  vertex releases its successors in term order (first in, first out). All
   engines produce this exact order.
 
   Since a `Grafi.DAG` is cycle-free by construction this succeeds with
@@ -166,8 +166,9 @@ defmodule Grafi.DAG do
   raw `Grafi.Graph`s).
 
   ## Options
-    - `:engine` — `:auto | :nif | :elixir`, see `Grafi.NIF`. `engine: :nif`
-      without the NIF returns `{:error, :nif_not_available}`.
+    - `:engine` — `:auto | :nif | :rust | :igraph | :elixir`, see `Grafi.NIF`.
+      Requesting an unavailable native engine (`:nif`, `:rust`, `:igraph`)
+      returns `{:error, :nif_not_available}`.
 
   ## Examples
 
@@ -286,10 +287,10 @@ defmodule Grafi.DAG do
 
   defp topological_sort_graph(%Graph{} = g, opts) do
     case NIF.engine(g, opts) do
-      :nif ->
+      {:native, nif} ->
         {_idx, csr} = Graph.to_csr(g)
 
-        case NIF.call(NIF.nif_topological_sort(csr)) do
+        case NIF.call(nif.nif_topological_sort(csr)) do
           {:ok, order} -> {:ok, Enum.map(order, &elem(csr.vertices, &1))}
           {:error, _} = error -> error
         end
