@@ -94,4 +94,7 @@ end
 # Upstream prerequisites of :integration_tests via transpose + reachable_from
 rev = Grafi.transpose(g)
 prereqs = rev |> Grafi.reachable_from(:integration_tests) |> MapSet.delete(:integration_tests)
-IO.puts("\nAll upstream prerequisites of :integration_tests: #{Enum.join(Enum.sort(MapSet.to_list(prereqs)), ", ")}")
+
+IO.puts(
+  "\nAll upstream prerequisites of :integration_tests: #{Enum.join(Enum.sort(MapSet.to_list(prereqs)), ", ")}"
+)

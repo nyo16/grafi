@@ -56,9 +56,7 @@ g =
   Grafi.new(type: :undirected)
   |> Grafi.add_edges(interactions)
 
-IO.puts(
-  "Bipartite graph: #{Grafi.num_vertices(g)} nodes, #{Grafi.num_edges(g)} weighted ratings\n"
-)
+IO.puts("Bipartite graph: #{Grafi.num_vertices(g)} nodes, #{Grafi.num_edges(g)} weighted ratings\n")
 
 # 1. Personalized PageRank recommendations for Alice
 alice = {:user, "Alice"}
@@ -93,9 +91,7 @@ target_book = {:book, "Elixir in Action"}
 IO.puts("   Nearest books to \"Elixir in Action\" (cosine distance):")
 
 for {{:book, title}, dist} <- Grafi.top_k_nearest(g, target_book, 3, weighted: true) do
-  IO.puts(
-    "     #{String.pad_trailing(title, 32)} cos_dist=#{:io_lib.format("~.4f", [dist])}"
-  )
+  IO.puts("     #{String.pad_trailing(title, 32)} cos_dist=#{:io_lib.format("~.4f", [dist])}")
 end
 
 # 3. Hard clustering (Leiden) + modularity & conductance quality metrics

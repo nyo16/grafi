@@ -38,10 +38,11 @@ the etymological ancestor of the English word "graph." Returning the word to its
 
 | Category | Algorithm | Elixir | Rust NIF (default) | igraph NIF (optional) |
 |---|---|---|---|---|
-| **Traversal** | BFS, DFS (lazy streams), `k_hop_neighbors`, `ego_graph` | ✅ | — | — |
-| **Shortest path** | Dijkstra, Bellman-Ford, A* | ✅ | ✅ (Dijkstra) | ✅ (Dijkstra) |
+| **Traversal** | BFS, DFS (lazy streams), `k_hop_neighbors`, `ego_graph`, `ancestors`, `descendants` | ✅ | — | — |
+| **Graph algebra** | `union`, `disjoint_union`, `compose`, `intersection`, `difference`, `complement`, `contract_vertices`, `line_graph` | ✅ | — | — |
+| **Shortest path** | Dijkstra, Bellman-Ford, A*, `all_simple_paths` | ✅ | ✅ (Dijkstra, simple paths) | ✅ (Dijkstra) |
 | **Centrality** | PageRank, Personalized PageRank | ✅ | ✅ | ✅ (PageRank) |
-| | Betweenness (Brandes) | ✅ | ✅ | ✅ |
+| | Betweenness & edge betweenness (Brandes) | ✅ | ✅ | ✅ (vertex) |
 | | Closeness | ✅ | ✅ | ✅ |
 | | Degree centrality | ✅ | — | — |
 | **Community** | Louvain (multi-level) | — | ✅ | ✅ |
@@ -49,30 +50,33 @@ the etymological ancestor of the English word "graph." Returning the word to its
 | | Label propagation | ✅ (simple) | ✅ | ✅ |
 | | SLPA (overlapping communities) | ✅ | ✅ | — |
 | | Modularity & conductance metrics | ✅ | — | — |
-| **Cycles** | Cycle detection | ✅ | — | — |
-| | Cycle finding | ✅ | — | — |
-| | SCC (Tarjan) | ✅ | ✅ | ✅ |
-| | Connected components | ✅ | — | — |
-| | Condensation | ✅ | — | — |
+| **Cycles** | Cycle detection & finding | ✅ | — | — |
+| | `simple_cycles` (Johnson), `cycle_basis` (Paton) | ✅ | ✅ | — |
+| | SCC (Tarjan), connected components, condensation | ✅ | ✅ (SCC) | ✅ (SCC) |
 | **DAG** | Topological sort (Kahn) | ✅ | ✅ | ✅ |
-| | Layer assignment | ✅ | — | — |
-| | Critical path | ✅ | — | — |
-| | Cycle prevention | ✅ | — | — |
+| | Layer assignment, critical path, cycle prevention | ✅ | — | — |
+| | `transitive_reduction`, `lowest_common_ancestor` (LCA) | ✅ | — | — |
+| **Dominators** | `immediate_dominators`, `dominance_frontiers` (Cooper–Harvey–Kennedy) | ✅ | ✅ | — |
 | **Metrics** | Triangle count, clustering coefficient, transitivity, density | ✅ | — | — |
 | | Diameter, radius, eccentricity, center, periphery | ✅ | ✅ | — |
+| | Assortativity (degree & attribute), reciprocity, ASPL, global efficiency, rich-club | ✅ | ✅ (efficiency) | — |
 | **Connectivity** | Bridges, articulation points, biconnected components | ✅ | — | — |
+| | Global min-cut (Stoer–Wagner) | ✅ | ✅ | — |
 | | Bipartite detection, 2-coloring, bipartite projection | ✅ | — | — |
 | | k-core decomposition, degeneracy | ✅ | — | — |
 | | Maximal cliques (Bron–Kerbosch with Tomita pivot) | ✅ | ✅ | — |
-| **MST** | Kruskal, Prim (with `Grafi.UnionFind` primitive) | ✅ | — | — |
+| **Coloring** | `greedy_color` (`:dsatur`, `:largest_first`, `:smallest_last`, `:random`), `valid_coloring?` | ✅ | ✅ | — |
+| **Embeddings & walks** | `fast_rp` (Fast Random Projection), Node2Vec biased `random_walks`, embedding cosine search | ✅ | ✅ | — |
+| **Eulerian** | `eulerian?`, `semi_eulerian?`, `eulerian_circuit`, `eulerian_path`, `eulerize` | ✅ | — | — |
+| **MST & Approx.** | Kruskal, Prim (`Grafi.UnionFind`), `steiner_tree` (2-approx), `tsp` (2-opt) | ✅ | ✅ (TSP 2-opt) | — |
 | **All-pairs SP** | Floyd–Warshall, Johnson, transitive closure | ✅ | ✅ | — |
 | **K-shortest** | Yen's algorithm, bidirectional Dijkstra | ✅ | ✅ (Yen) | — |
 | **Centrality extras** | HITS, Katz, eigenvector, harmonic | ✅ | ✅ | — |
 | **Link prediction** | Jaccard, Adamic–Adar, resource allocation, preferential attachment, weighted Cosine similarity & distance, 2-hop `top_k_similar` & `top_k_nearest` | ✅ | — | — |
-| **Flows & matching** | Max-flow: Edmonds–Karp, Dinic; min s–t cut | ✅ | ✅ (Dinic & min-cut) | — |
-| | Hopcroft–Karp bipartite matching | ✅ | — | — |
-| | Hungarian (Jonker–Volgenant) assignment | ✅ | — | — |
-| **Isomorphism** | VF2 / sub-isomorphism, count subisomorphisms | ✅ (backtracking) | ✅ (VF2) | ✅ (igraph VF2) |
+| **Flows & matching** | Max-flow (Edmonds–Karp, Dinic), min s–t cut, `min_cost_max_flow` | ✅ | ✅ (Dinic, min-cut, min-cost) | — |
+| | General graph `max_cardinality_matching` (Edmonds' Blossom) | ✅ | ✅ | — |
+| | Hopcroft–Karp bipartite matching & Hungarian assignment | ✅ | — | — |
+| **Isomorphism** | VF2 / sub-isomorphism, count subisomorphisms, attributed `:node_match` / `:edge_match` | ✅ (backtracking + predicates) | ✅ (VF2) | ✅ (igraph VF2) |
 | **Generators** | Erdős–Rényi, Barabási–Albert, Watts–Strogatz, random-regular, complete, cycle, path, grid | ✅ | — | — |
 | **Layout** | Sugiyama (layered DAG, barycenter crossing reduction) | ✅ | — | — |
 | **Viz** | Graphviz `dot`/`neato`/`circo`/`twopi`/`fdp`/`sfdp` shelling | ✅ (System.cmd) | — | — |
@@ -92,7 +96,7 @@ end
 ### Native engines: Rust (default) and igraph (optional)
 
 Grafi has two native engines plus pure Elixir — the Rust NIF covers all 15
-igraph-parity operations plus 14 additional Rust-only algorithms:
+igraph-parity operations plus 26 additional Rust-only algorithms (**41 Rust NIFs total**):
 
 1. **Rust NIF (precompiled, on by default).** On a released version from Hex,
    `mix compile` downloads the precompiled Rust library for your target from
@@ -100,7 +104,7 @@ igraph-parity operations plus 14 additional Rust-only algorithms:
    `checksum-Elixir.Grafi.NIF.Rust.exs`. No Rust toolchain, C compiler or
    igraph install is needed. Supported targets: x86_64/aarch64 Linux (glibc
    >= 2.28 and musl/Alpine) and macOS (11+ Apple Silicon, 10.15+ Intel) on
-   OTP 26–29.
+   Elixir >= 1.19 / OTP 28–29.
 
    A missing target, offline build or broken library never fails compilation
    or release boot: Grafi logs a warning and continues on its other engines.
@@ -198,7 +202,7 @@ Grafi.louvain(g)
 Grafi.to_dot(g) |> File.write!("cities.dot")
 ```
 
-See [examples/README.md](examples/README.md) for runnable end-to-end scripts covering recommendations, e-commerce cart scoring, customer segmentation, fraud ring detection, DAG build/task scheduling, and resilient logistics routing.
+See [examples/README.md](examples/README.md) for 23 runnable end-to-end scripts covering recommendations, e-commerce cart scoring, customer segmentation, fraud rings, AML cycle & motif tracing, microservice resilience, supply-chain min-cost dispatch, conflict-free scheduling, data-lineage optimization, FastRP graph ML embeddings, social network analysis, fleet route inspection/TSP, and DAG pipelines.
 
 ## DAG (Directed Acyclic Graph)
 
