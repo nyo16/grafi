@@ -46,7 +46,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Artefacts are tagged with the build runtime's NIF version. OTP 26-28 is
+  # Artefacts are tagged with the build runtime's NIF version. OTP 28 is
   # NIF 2.17 (mix.exs make_precompiler_nif_versions); OTP 29 loads it too.
   OTP_VERSION: "28"
   ELIXIR_VERSION: "1.19"
@@ -471,7 +471,7 @@ jobs:
   # End to end, as a Hex consumer: download from the release URL, verify
   # against the published checksum files, and load on every target. The
   # default config must load the Rust NIF and nothing else; opting in must add
-  # the igraph NIF where it has an artefact. Linux also covers OTP 26
+  # the igraph NIF where it has an artefact. Linux covers OTP 28
   # (NIF 2.17) and OTP 29 (NIF 2.18 falling back to the 2.17 artefacts).
   # No igraph and no Rust toolchain installed.
   verify-published:
@@ -482,10 +482,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: OTP 26, x86_64 glibc
+          - name: OTP 28, x86_64 glibc
             runner: ubuntu-24.04
-            otp: "26"
-            elixir: "1.18"
+            otp: "28"
+            elixir: "1.19"
           - name: OTP 29, x86_64 glibc
             runner: ubuntu-24.04
             otp: "29"

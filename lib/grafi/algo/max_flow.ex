@@ -708,4 +708,367 @@ defmodule Grafi.Algo.MaxFlow do
       {u, v}
     end
   end
+
+  # ── Minimum-Cost Maximum Flow ─────────────────────────────────────────
+
+  @doc """
+  Minimum-cost maximum s–t flow via Successive Shortest Augmenting Path with
+  Johnson potentials.
+
+  Each edge supplies a non-negative capacity (default `edge.weight`, or
+  `:capacity_fn`) and a finite unit cost (default: `edge.label[:cost]` when
+  `label` is a map/keyword containing `:cost`, else `1.0`, or `:cost_fn`).
+
+  ## Options
+
+    * `:capacity_fn` — `(Grafi.Edge.t() -> number())` (default `& &1.weight`).
+    * `:cost_fn` — `(Grafi.Edge.t() -> number())` (default extracts `:cost`
+      from map/keyword `edge.label`, or `1.0`).
+    * `:demand` — optional non-negative flow target cap (number or `:infinity`,
+      default `:infinity` for maximum flow).
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  Returns `{:ok, %{flow: float(), cost: float(), flows: %{{u, v} => float()}}}`
+  or `{:error, :no_such_vertex | :negative_capacity | :negative_cycle | :nif_not_available}`.
+
+  ## Examples
+
+      iex> g = Grafi.new() |> Grafi.add_edges([
+      ...>   {:s, :a, weight: 3, label: %{cost: 1}},
+      ...>   {:a, :t, weight: 3, label: %{cost: 1}},
+      ...>   {:s, :b, weight: 2, label: %{cost: 5}},
+      ...>   {:b, :t, weight: 2, label: %{cost: 5}}
+      ...> ])
+      iex> {:ok, %{flow: f, cost: c}} = Grafi.Algo.MaxFlow.min_cost_max_flow(g, :s, :t, demand: 4)
+      iex> {f, c}
+      {4.0, 16.0}
+  """
+  @spec min_cost_max_flow(Graph.t(), any(), any(), keyword()) ::
+          {:ok, %{flow: float(), cost: float(), flows: flow_map()}}
+          | {:error, :no_such_vertex | :negative_capacity | :negative_cycle | :nif_not_available}
+  def min_cost_max_flow(%Graph{} = g, source, sink, opts \\ []) do
+    opts =
+      Keyword.validate!(opts,
+        capacity_fn: & &1.weight,
+        cost_fn: &default_edge_cost/1,
+        demand: :infinity,
+        engine: :auto
+      )
+
+    cap_fn = opts[:capacity_fn]
+    cost_fn = opts[:cost_fn]
+    demand = normalize_demand!(opts[:demand])
+
+    unless is_function(cap_fn, 1) do
+      raise ArgumentError, "expected :capacity_fn to be a 1-arity function"
+    end
+
+    unless is_function(cost_fn, 1) do
+      raise ArgumentError, "expected :cost_fn to be a 1-arity function"
+    end
+
+    cond do
+      not Graph.has_vertex?(g, source) or not Graph.has_vertex?(g, sink) ->
+        {:error, :no_such_vertex}
+
+      source === sink or demand == 0.0 ->
+        case validate_edge_capacities(g, cap_fn) do
+          :ok -> {:ok, %{flow: 0.0, cost: 0.0, flows: %{}}}
+          err -> err
+        end
+
+      true ->
+        with :ok <- validate_edge_capacities(g, cap_fn) do
+          case NIF.engine(g, opts, engines: [:rust]) do
+            {:native, mod} ->
+              min_cost_max_flow_nif(mod, g, source, sink, cap_fn, cost_fn, demand)
+
+            :elixir ->
+              min_cost_max_flow_elixir(g, source, sink, cap_fn, cost_fn, demand)
+
+            {:error, :nif_not_available} = err ->
+              err
+          end
+        end
+    end
+  end
+
+  defp default_edge_cost(%{label: %{cost: c}}) when is_number(c), do: c * 1.0
+
+  defp default_edge_cost(%{label: kw}) when is_list(kw) do
+    case Keyword.fetch(kw, :cost) do
+      {:ok, c} when is_number(c) -> c * 1.0
+      _ -> 1.0
+    end
+  end
+
+  defp default_edge_cost(_), do: 1.0
+
+  defp normalize_demand!(:infinity), do: :infinity
+  defp normalize_demand!(d) when is_number(d) and d >= 0, do: d * 1.0
+
+  defp normalize_demand!(d) do
+    raise ArgumentError,
+          "expected :demand to be a non-negative number or :infinity, got: #{inspect(d)}"
+  end
+
+  defp validate_edge_capacities(g, cap_fn) do
+    Enum.reduce_while(Graph.edges(g), :ok, fn e, :ok ->
+      c = cap_fn.(e)
+      if is_number(c) and c >= 0, do: {:cont, :ok}, else: {:halt, {:error, :negative_capacity}}
+    end)
+  end
+
+  defp min_cost_max_flow_nif(mod, g, source, sink, cap_fn, cost_fn, demand) do
+    vs = Graph.vertices(g)
+    idx_to_v = List.to_tuple(vs)
+    v_to_idx = vs |> Enum.with_index() |> Map.new()
+    n = tuple_size(idx_to_v)
+    s_idx = Map.fetch!(v_to_idx, source)
+    t_idx = Map.fetch!(v_to_idx, sink)
+
+    edges =
+      for e <- Graph.edges(g) do
+        {Map.fetch!(v_to_idx, e.from), Map.fetch!(v_to_idx, e.to), cap_fn.(e) * 1.0,
+         cost_fn.(e) * 1.0}
+      end
+
+    case mod.nif_min_cost_max_flow(n, g.type == :directed, edges, s_idx, t_idx, demand) do
+      {:error, :negative_capacity} ->
+        {:error, :negative_capacity}
+
+      {:error, :negative_cycle} ->
+        {:error, :negative_cycle}
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      {flow, cost, raw_flows} ->
+        flows =
+          Map.new(raw_flows, fn {u, v, f} ->
+            {{elem(idx_to_v, u), elem(idx_to_v, v)}, f}
+          end)
+
+        {:ok, %{flow: flow, cost: cost, flows: flows}}
+    end
+  end
+
+  defp min_cost_max_flow_elixir(g, source, sink, cap_fn, cost_fn, demand) do
+    # Build indexed residual edge list: %{id => %{from, to, rev, cap, cost, orig_cap, fwd?}}
+    # and adjacency %{u => [edge_id]}
+    vs = Graph.vertices(g)
+    init_adj = Map.new(vs, &{&1, []})
+
+    {edges_map, adj, _next_id} =
+      Enum.reduce(Graph.edges(g), {%{}, init_adj, 0}, fn e, {em, ad, nid} ->
+        cap = cap_fn.(e) * 1.0
+        cost = cost_fn.(e) * 1.0
+
+        if e.from === e.to or cap == 0.0 do
+          {em, ad, nid}
+        else
+          {em, ad, nid} = add_mcmf_pair(em, ad, nid, e.from, e.to, cap, cost)
+
+          if g.type == :undirected do
+            add_mcmf_pair(em, ad, nid, e.to, e.from, cap, cost)
+          else
+            {em, ad, nid}
+          end
+        end
+      end)
+
+    n = length(vs)
+    mcmf_loop(edges_map, adj, source, sink, demand, n, 0.0, 0.0, g.type == :directed)
+  end
+
+  defp add_mcmf_pair(em, ad, id, u, v, cap, cost) do
+    rev_id = id + 1
+
+    em =
+      em
+      |> Map.put(id, %{from: u, to: v, rev: rev_id, cap: cap, cost: cost, orig_cap: cap, fwd?: true})
+      |> Map.put(rev_id, %{
+        from: v,
+        to: u,
+        rev: id,
+        cap: 0.0,
+        cost: -cost,
+        orig_cap: 0.0,
+        fwd?: false
+      })
+
+    ad =
+      ad
+      |> Map.update!(u, &[id | &1])
+      |> Map.update!(v, &[rev_id | &1])
+
+    {em, ad, id + 2}
+  end
+
+  defp mcmf_loop(em, adj, source, sink, demand, n, total_flow, total_cost, directed?) do
+    eps = 1.0e-12
+
+    if demand != :infinity and total_flow + eps >= demand do
+      {:ok, %{flow: total_flow, cost: total_cost, flows: extract_mcmf_flows(em, directed?, eps)}}
+    else
+      case spfa_path(em, adj, source, sink, n, eps) do
+        {:error, :negative_cycle} = err ->
+          err
+
+        :no_path ->
+          {:ok,
+           %{flow: total_flow, cost: total_cost, flows: extract_mcmf_flows(em, directed?, eps)}}
+
+        {:ok, path_eids, path_cost} ->
+          bottleneck =
+            Enum.reduce(path_eids, :infinity, fn eid, acc ->
+              cap = Map.fetch!(em, eid).cap
+              if acc == :infinity or cap < acc, do: cap, else: acc
+            end)
+
+          push =
+            if demand == :infinity do
+              bottleneck
+            else
+              min(bottleneck, max(demand - total_flow, 0.0))
+            end
+
+          if push <= eps do
+            {:ok,
+             %{flow: total_flow, cost: total_cost, flows: extract_mcmf_flows(em, directed?, eps)}}
+          else
+            em =
+              Enum.reduce(path_eids, em, fn eid, acc ->
+                e = Map.fetch!(acc, eid)
+                rev = Map.fetch!(acc, e.rev)
+
+                acc
+                |> Map.put(eid, %{e | cap: e.cap - push})
+                |> Map.put(e.rev, %{rev | cap: rev.cap + push})
+              end)
+
+            mcmf_loop(
+              em,
+              adj,
+              source,
+              sink,
+              demand,
+              n,
+              total_flow + push,
+              total_cost + push * path_cost,
+              directed?
+            )
+          end
+      end
+    end
+  end
+
+  defp spfa_path(em, adj, source, sink, n, eps) do
+    q = :queue.in(source, :queue.new())
+    dist = %{source => 0.0}
+    in_q = MapSet.new([source])
+    parent_e = %{}
+    counts = %{}
+
+    case spfa_loop(q, dist, in_q, parent_e, counts, em, adj, n, eps) do
+      {:error, :negative_cycle} = err ->
+        err
+
+      {:ok, dist, parent_e} ->
+        case Map.fetch(dist, sink) do
+          :error ->
+            :no_path
+
+          {:ok, d_sink} ->
+            eids = unwind_eids(sink, source, parent_e, em, [])
+            {:ok, eids, d_sink}
+        end
+    end
+  end
+
+  defp spfa_loop(q, dist, in_q, parent_e, counts, em, adj, n, eps) do
+    case :queue.out(q) do
+      {:empty, _} ->
+        {:ok, dist, parent_e}
+
+      {{:value, u}, q} ->
+        in_q = MapSet.delete(in_q, u)
+        du = Map.fetch!(dist, u)
+        state = {q, dist, in_q, parent_e, counts}
+
+        case Enum.reduce_while(
+               Map.get(adj, u, []),
+               state,
+               &spfa_relax_edge(&1, &2, du, em, n, eps)
+             ) do
+          {:error, :negative_cycle} = err -> err
+          {q2, dist2, in_q2, pe2, cnt2} -> spfa_loop(q2, dist2, in_q2, pe2, cnt2, em, adj, n, eps)
+        end
+    end
+  end
+
+  defp spfa_relax_edge(eid, {q, dist, in_q, pe, cnt} = state, du, em, n, eps) do
+    e = Map.fetch!(em, eid)
+    cand = du + e.cost
+    prev_d = Map.get(dist, e.to, :infinity)
+
+    if e.cap > eps and (prev_d == :infinity or cand + eps < prev_d) do
+      dist = Map.put(dist, e.to, cand)
+      pe = Map.put(pe, e.to, eid)
+      spfa_enqueue(e.to, {q, dist, in_q, pe, cnt}, n)
+    else
+      {:cont, state}
+    end
+  end
+
+  defp spfa_enqueue(v, {q, dist, in_q, pe, cnt}, n) do
+    if MapSet.member?(in_q, v) do
+      {:cont, {q, dist, in_q, pe, cnt}}
+    else
+      c = Map.get(cnt, v, 0) + 1
+
+      if c > n do
+        {:halt, {:error, :negative_cycle}}
+      else
+        {:cont, {:queue.in(v, q), dist, MapSet.put(in_q, v), pe, Map.put(cnt, v, c)}}
+      end
+    end
+  end
+
+  defp unwind_eids(v, source, _pe, _em, acc) when v === source, do: acc
+
+  defp unwind_eids(v, source, pe, em, acc) do
+    eid = Map.fetch!(pe, v)
+    u = Map.fetch!(em, eid).from
+    unwind_eids(u, source, pe, em, [eid | acc])
+  end
+
+  defp extract_mcmf_flows(em, directed?, eps) do
+    agg =
+      Enum.reduce(em, %{}, fn {_id, e}, acc ->
+        if e.fwd? do
+          used = e.orig_cap - e.cap
+          if used > eps, do: Map.update(acc, {e.from, e.to}, used, &(&1 + used)), else: acc
+        else
+          acc
+        end
+      end)
+
+    if directed? do
+      agg
+    else
+      agg
+      |> Enum.reduce(%{}, fn {{u, v}, f}, acc ->
+        {a, b, signed} = if u < v, do: {u, v, f}, else: {v, u, -f}
+        Map.update(acc, {a, b}, signed, &(&1 + signed))
+      end)
+      |> Enum.reduce(%{}, fn {{a, b}, net}, acc ->
+        cond do
+          net > eps -> Map.put(acc, {a, b}, net)
+          net < -eps -> Map.put(acc, {b, a}, -net)
+          true -> acc
+        end
+      end)
+    end
+  end
 end

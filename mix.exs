@@ -11,7 +11,7 @@ defmodule Grafi.MixProject do
     [
       app: :grafi,
       version: @version,
-      elixir: "~> 1.18",
+      elixir: "~> 1.19",
       source_url: @source_url,
       start_permanent: Mix.env() == :prod,
       compilers: [:elixir_make] ++ Mix.compilers(),

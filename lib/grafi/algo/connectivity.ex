@@ -57,7 +57,7 @@ defmodule Grafi.Algo.Connectivity do
   SIAM Journal on Computing, 1(2), 146–160.
   """
 
-  alias Grafi.Graph
+  alias Grafi.{Graph, NIF}
 
   @type vertex :: any()
   @type edge :: {vertex(), vertex()}
@@ -370,5 +370,184 @@ defmodule Grafi.Algo.Connectivity do
     |> Enum.flat_map(fn {{a, b}, n} ->
       List.duplicate({a, b}, div(n, 2))
     end)
+  end
+
+  # ── Global Minimum Cut (Stoer–Wagner) ─────────────────────────────────
+
+  @doc """
+  Computes a global minimum cut of an undirected graph with non-negative edge
+  weights via the Stoer–Wagner algorithm.
+
+  Unlike `Grafi.min_cut/4`, no source or sink is specified: this finds the
+  minimum-weight edge cut over **all** non-trivial bipartitions `{A, B}` of the
+  vertex set. Parallel edge weights are summed; self-loops are ignored.
+
+  ## Options
+
+    * `:engine` — `:auto | :nif | :rust | :elixir` (default `:auto`).
+
+  Returns `{:ok, %{cut_value: float(), partitions: {MapSet.t(), MapSet.t()}}}`
+  or `{:error, :directed_unsupported | :too_few_vertices | :negative_weight | :nif_not_available}`.
+
+  ## Examples
+
+      iex> g = Grafi.new(type: :undirected) |> Grafi.add_edges([
+      ...>   {:a, :b, weight: 5}, {:b, :c, weight: 5}, {:c, :a, weight: 5},
+      ...>   {:d, :e, weight: 5}, {:e, :f, weight: 5}, {:f, :d, weight: 5},
+      ...>   {:c, :d, weight: 2}
+      ...> ])
+      iex> {:ok, %{cut_value: cut, partitions: {p1, p2}}} = Grafi.Algo.Connectivity.stoer_wagner(g)
+      iex> {cut, MapSet.size(p1) + MapSet.size(p2)}
+      {2.0, 6}
+  """
+  @spec stoer_wagner(Graph.t(), keyword()) ::
+          {:ok, %{cut_value: float(), partitions: {MapSet.t(), MapSet.t()}}}
+          | {:error,
+             :directed_unsupported | :too_few_vertices | :negative_weight | :nif_not_available}
+  def stoer_wagner(g, opts \\ [])
+
+  def stoer_wagner(%Graph{type: :directed}, opts) do
+    _ = Keyword.validate!(opts, engine: :auto)
+    {:error, :directed_unsupported}
+  end
+
+  def stoer_wagner(%Graph{type: :undirected} = g, opts) do
+    opts = Keyword.validate!(opts, engine: :auto)
+
+    cond do
+      Graph.num_vertices(g) < 2 ->
+        {:error, :too_few_vertices}
+
+      Enum.any?(Graph.edges(g), &(&1.weight < 0)) ->
+        {:error, :negative_weight}
+
+      true ->
+        case NIF.engine(g, opts, engines: [:rust]) do
+          {:native, mod} ->
+            stoer_wagner_nif(mod, g)
+
+          :elixir ->
+            {:ok, stoer_wagner_elixir(g)}
+
+          {:error, :nif_not_available} = err ->
+            err
+        end
+    end
+  end
+
+  defp stoer_wagner_nif(mod, g) do
+    {_idx, csr} = Graph.to_csr(g)
+    idx_to_v = csr.vertices
+
+    case mod.nif_stoer_wagner(csr) do
+      {:error, reason}
+      when reason in [:directed_unsupported, :too_few_vertices, :negative_weight] ->
+        {:error, reason}
+
+      {:error, reason} ->
+        raise Grafi.NIFError, reason: reason
+
+      {cut_val, side_indices} ->
+        side_a = MapSet.new(side_indices, &elem(idx_to_v, &1))
+        side_b = MapSet.difference(MapSet.new(Graph.vertices(g)), side_a)
+        {:ok, %{cut_value: cut_val, partitions: {side_a, side_b}}}
+    end
+  end
+
+  defp stoer_wagner_elixir(g) do
+    vs = Graph.vertices(g)
+    all_set = MapSet.new(vs)
+
+    # Undirected adjacency with summed parallel edge weights, loopless.
+    base_adj = Map.new(vs, &{&1, %{}})
+
+    adj =
+      Enum.reduce(Graph.edges(g), base_adj, fn %{from: u, to: v, weight: w}, acc ->
+        if u === v or w == 0 do
+          acc
+        else
+          wf = w * 1.0
+
+          acc
+          |> Map.update!(u, &Map.update(&1, v, wf, fn cur -> cur + wf end))
+          |> Map.update!(v, &Map.update(&1, u, wf, fn cur -> cur + wf end))
+        end
+      end)
+
+    members = Map.new(vs, &{&1, [&1]})
+    active = MapSet.new(vs)
+
+    {best_cut, best_side} = sw_phases(active, adj, members, :infinity, [])
+    side_a = MapSet.new(best_side)
+    side_b = MapSet.difference(all_set, side_a)
+    %{cut_value: best_cut, partitions: {side_a, side_b}}
+  end
+
+  defp sw_phases(active, adj, members, best_cut, best_side) do
+    if MapSet.size(active) <= 1 or best_cut == 0.0 do
+      {best_cut, best_side}
+    else
+      seed = Enum.min(active)
+      {s, t, cut_of_phase} = max_adj_search(active, adj, seed)
+
+      {best_cut, best_side} =
+        if best_cut == :infinity or cut_of_phase < best_cut do
+          {cut_of_phase, Map.fetch!(members, t)}
+        else
+          {best_cut, best_side}
+        end
+
+      if best_cut == 0.0 do
+        {0.0, best_side}
+      else
+        active = MapSet.delete(active, t)
+        members = Map.update!(members, s, &(Map.fetch!(members, t) ++ &1))
+        adj = contract_vertex(adj, s, t, active)
+        sw_phases(active, adj, members, best_cut, best_side)
+      end
+    end
+  end
+
+  defp contract_vertex(adj, s, t, active) do
+    t_edges = Map.fetch!(adj, t)
+
+    Enum.reduce(t_edges, Map.delete(adj, t), fn {u, w}, acc ->
+      acc = Map.update!(acc, u, &Map.delete(&1, t))
+
+      if u === s or not MapSet.member?(active, u) do
+        acc
+      else
+        acc
+        |> Map.update!(s, &Map.update(&1, u, w, fn cur -> cur + w end))
+        |> Map.update!(u, &Map.update(&1, s, w, fn cur -> cur + w end))
+      end
+    end)
+  end
+
+  defp max_adj_search(active, adj, seed) do
+    remaining = MapSet.delete(active, seed)
+    weights = Map.new(remaining, fn v -> {v, Map.get(Map.fetch!(adj, seed), v, 0.0)} end)
+    mas_loop(remaining, weights, adj, seed, seed, 0.0)
+  end
+
+  defp mas_loop(remaining, weights, adj, prev, last, last_w) do
+    if MapSet.size(remaining) == 0 do
+      {prev, last, last_w}
+    else
+      {next_v, next_w} =
+        Enum.max_by(remaining, fn v -> {Map.fetch!(weights, v), v} end)
+        |> then(fn v -> {v, Map.fetch!(weights, v)} end)
+
+      remaining = MapSet.delete(remaining, next_v)
+
+      weights =
+        adj
+        |> Map.fetch!(next_v)
+        |> Enum.reduce(weights, fn {u, ew}, wmap ->
+          if MapSet.member?(remaining, u), do: Map.update!(wmap, u, &(&1 + ew)), else: wmap
+        end)
+
+      mas_loop(remaining, weights, adj, last, next_v, next_w)
+    end
   end
 end

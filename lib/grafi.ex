@@ -103,7 +103,18 @@ defmodule Grafi do
       Grafi.to_json(g)   # JSON adjacency list
   """
 
-  alias Grafi.Algo.{APSP, Community, Connectivity, Isomorphism, LinkPrediction, MaxFlow}
+  alias Grafi.Algo.{
+    APSP,
+    Coloring,
+    Community,
+    Connectivity,
+    Embedding,
+    Isomorphism,
+    LinkPrediction,
+    MaxFlow,
+    Paths
+  }
+
   alias Grafi.{Edge, Graph}
 
   @typep vertex :: Graph.vertex_id()
@@ -250,6 +261,11 @@ defmodule Grafi do
           | {:error, :no_such_vertex | :no_path | :negative_weight | :nif_not_available}
   defdelegate yen(g, source, target, k, opts \\ []), to: Grafi.Algo.KShortestPath
 
+  @doc "Enumerates all simple paths from `source` to `target` (optional `:cutoff` and `:max_results`)."
+  @spec all_simple_paths(Graph.t(), vertex(), vertex(), keyword()) ::
+          {:ok, [[vertex()]]} | {:error, :no_such_vertex | :nif_not_available}
+  defdelegate all_simple_paths(g, source, target, opts \\ []), to: Paths
+
   @spec floyd_warshall(Graph.t(), keyword()) ::
           {:ok, APSP.dist_matrix()} | {:error, :negative_cycle | :nif_not_available}
   defdelegate floyd_warshall(g, opts \\ []), to: APSP
@@ -314,6 +330,23 @@ defmodule Grafi do
   defdelegate reachable?(g, source, target), to: Grafi.Algo.Traversal
   @spec reachable_from(Graph.t(), vertex()) :: MapSet.t()
   defdelegate reachable_from(g, source), to: Grafi.Algo.Traversal
+  @spec ancestors(Graph.t(), vertex()) :: MapSet.t()
+  defdelegate ancestors(g, vertex), to: Grafi.Algo.Traversal
+  @spec descendants(Graph.t(), vertex()) :: MapSet.t()
+  defdelegate descendants(g, vertex), to: Grafi.Algo.Traversal
+
+  @spec transitive_reduction(Graph.t()) ::
+          {:ok, Graph.t()} | {:error, :must_be_directed | :has_cycle}
+  defdelegate transitive_reduction(g), to: Grafi.Algo.Traversal
+
+  @spec lowest_common_ancestor(Graph.t(), vertex(), vertex()) ::
+          {:ok, vertex()}
+          | {:error, :no_common_ancestor | :no_such_vertex | :must_be_directed | :has_cycle}
+  defdelegate lowest_common_ancestor(g, u, v), to: Grafi.Algo.Traversal
+
+  @spec all_lowest_common_ancestors(Graph.t(), vertex(), vertex()) ::
+          {:ok, MapSet.t()} | {:error, :no_such_vertex | :must_be_directed | :has_cycle}
+  defdelegate all_lowest_common_ancestors(g, u, v), to: Grafi.Algo.Traversal
 
   @doc """
   Topological order of a directed graph (Kahn, ties broken by vertex term
@@ -348,6 +381,15 @@ defmodule Grafi do
   @doc "Finds one cycle as a closed walk: `{:ok, [v0, ..., v0]}` or `{:error, :no_cycle}`."
   @spec find_cycle(Graph.t()) :: {:ok, [vertex()]} | {:error, :no_cycle}
   defdelegate find_cycle(g), to: Grafi.Algo.Cycles
+
+  @doc "Enumerates elementary cycles (Johnson's algorithm on directed graphs)."
+  @spec simple_cycles(Graph.t(), keyword()) :: [[vertex()]]
+  defdelegate simple_cycles(g, opts \\ []), to: Grafi.Algo.Cycles
+
+  @doc "Fundamental cycle basis of an undirected graph (Paton's algorithm)."
+  @spec cycle_basis(Graph.t(), keyword()) ::
+          {:ok, [[vertex()]]} | {:error, :directed_unsupported | :nif_not_available}
+  defdelegate cycle_basis(g, opts \\ []), to: Grafi.Algo.Cycles
 
   @doc "Strongly connected components (canonical order; see `Grafi.Algo.Cycles`)."
   @spec strongly_connected_components(Graph.t(), keyword()) :: [[vertex()]]
@@ -390,6 +432,10 @@ defmodule Grafi do
   @doc "Betweenness centrality for all vertices."
   @spec betweenness(Graph.t(), keyword()) :: scores()
   defdelegate betweenness(g, opts \\ []), to: Grafi.Algo.Centrality
+
+  @doc "Edge betweenness centrality for all simple loopless edges."
+  @spec edge_betweenness(Graph.t(), keyword()) :: %{{vertex(), vertex()} => float()}
+  defdelegate edge_betweenness(g, opts \\ []), to: Grafi.Algo.Centrality
 
   @doc "Closeness centrality for all vertices."
   @spec closeness(Graph.t(), keyword()) :: scores()
@@ -474,6 +520,44 @@ defmodule Grafi do
   defdelegate biconnected_components(g), to: Connectivity
   @spec biconnected?(Graph.t()) :: boolean()
   defdelegate biconnected?(g), to: Connectivity
+
+  @doc "Global minimum cut of an undirected graph via Stoer–Wagner."
+  @spec stoer_wagner(Graph.t(), keyword()) ::
+          {:ok, %{cut_value: float(), partitions: {MapSet.t(), MapSet.t()}}}
+          | {:error,
+             :directed_unsupported | :too_few_vertices | :negative_weight | :nif_not_available}
+  defdelegate stoer_wagner(g, opts \\ []), to: Connectivity
+
+  # ── Coloring & Embeddings ─────────────────────────────────────────────
+
+  @doc "Greedy vertex coloring (`:dsatur`, `:largest_first`, `:smallest_last`, `:random`)."
+  @spec greedy_color(Graph.t(), keyword()) :: Coloring.result()
+  defdelegate greedy_color(g, opts \\ []), to: Coloring
+
+  @doc "Returns `true` if `coloring` is a valid proper vertex coloring of `g`."
+  @spec valid_coloring?(Graph.t(), %{vertex() => any()}) :: boolean()
+  defdelegate valid_coloring?(g, coloring), to: Coloring
+
+  @doc "Unbiased or Node2Vec `(p, q)` biased random walks."
+  @spec random_walks(Graph.t(), keyword()) :: [[vertex()]]
+  defdelegate random_walks(g, opts \\ []), to: Embedding
+
+  @doc "FastRP (Fast Random Projection) dense node embeddings."
+  @spec fast_rp(Graph.t(), keyword()) :: Embedding.embeddings()
+  defdelegate fast_rp(g, opts \\ []), to: Embedding
+
+  @doc "Cosine similarity between two dense embedding vectors."
+  @spec embedding_similarity(Embedding.embedding(), Embedding.embedding()) :: float()
+  defdelegate embedding_similarity(vec_a, vec_b), to: Embedding, as: :similarity
+
+  @doc "Cosine distance (`1 - similarity`) between two dense embedding vectors."
+  @spec embedding_distance(Embedding.embedding(), Embedding.embedding()) :: float()
+  defdelegate embedding_distance(vec_a, vec_b), to: Embedding, as: :distance
+
+  @doc "Top-k nearest or most similar vertices in a node embeddings map."
+  @spec embedding_top_k(Embedding.embeddings(), vertex(), non_neg_integer(), keyword()) ::
+          [{vertex(), float()}]
+  defdelegate embedding_top_k(embeddings, vertex, k, opts \\ []), to: Embedding, as: :top_k
 
   # ── Bipartite, k-core, cliques ────────────────────────────────────────
 
@@ -567,6 +651,12 @@ defmodule Grafi do
            }}
           | {:error, :no_such_vertex | :negative_capacity | :nif_not_available}
   defdelegate min_cut(g, source, sink, opts \\ []), to: MaxFlow
+
+  @doc "Minimum-cost maximum s–t flow (optional `:demand`, `:cost_fn`, `:capacity_fn`)."
+  @spec min_cost_max_flow(Graph.t(), vertex(), vertex(), keyword()) ::
+          {:ok, %{flow: float(), cost: float(), flows: MaxFlow.flow_map()}}
+          | {:error, :no_such_vertex | :negative_capacity | :negative_cycle | :nif_not_available}
+  defdelegate min_cost_max_flow(g, source, sink, opts \\ []), to: MaxFlow
 
   @spec hopcroft_karp(Graph.t(), [vertex()] | MapSet.t(), keyword()) ::
           {:ok, %{matching: %{vertex() => vertex()}, size: non_neg_integer()}}

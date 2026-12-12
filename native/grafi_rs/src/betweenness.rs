@@ -49,6 +49,66 @@ pub fn betweenness(g: &Graph, weighted: bool, normalized: bool) -> Result<Vec<f6
     Ok(scores)
 }
 
+/// Edge betweenness centrality per simple loopless edge `(u, v)`.
+///
+/// For undirected graphs each edge is reported once with `u < v`.
+/// With `weighted`, non-positive weights return `non_positive_weight`.
+pub fn edge_betweenness(
+    g: &Graph,
+    weighted: bool,
+    normalized: bool,
+) -> Result<Vec<(u32, u32, f64)>, Fault> {
+    if weighted {
+        g.require_positive_weights()?;
+    }
+    let n = g.vertex_count();
+    let directed = g.is_directed();
+    let adj = g.outgoing()?.simple();
+
+    let mut edge_index: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::new();
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for u in 0..n {
+        for &w in adj.neighbors(u) {
+            let v = w as usize;
+            if u == v || (!directed && u >= v) {
+                continue;
+            }
+            let key = (u as u32, w);
+            let idx = edges.len();
+            edge_index.insert(key, idx);
+            edges.push(key);
+        }
+    }
+
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut scores = vec![0.0f64; edges.len()];
+    if weighted {
+        add_weighted_edge_dependencies(&adj, directed, &edge_index, &mut scores)?;
+    } else {
+        add_unweighted_edge_dependencies(&adj, directed, &edge_index, &mut scores)?;
+    }
+
+    let s = edge_scale(n, directed, normalized);
+    let mut out = Vec::with_capacity(edges.len());
+    for ((u, v), raw) in edges.into_iter().zip(scores) {
+        out.push((u, v, raw * s));
+    }
+    Ok(out)
+}
+
+fn edge_scale(n: usize, directed: bool, normalized: bool) -> f64 {
+    let pair_factor = if directed { 1.0 } else { 0.5 };
+    if !normalized || n <= 1 {
+        return pair_factor;
+    }
+    let pairs = (n as u128 * (n - 1) as u128) as f64;
+    1.0 / pairs
+}
+
 /// What the raw dependency sums are multiplied by. An undirected search
 /// reaches every unordered pair from both ends, so its sums are halved.
 /// Normalising then divides by the pairs that exclude the vertex:
@@ -263,6 +323,112 @@ impl ShortestPaths {
         }
         Ok(())
     }
+
+    /// Adds the dependency of the source on every shortest-path edge to `edge_scores`.
+    /// Unlike vertex betweenness, edges incident to the source ARE included.
+    fn accumulate_edges(
+        &mut self,
+        directed: bool,
+        edge_index: &std::collections::HashMap<(u32, u32), usize>,
+        edge_scores: &mut [f64],
+    ) -> Result<(), Fault> {
+        let mut end = self.heads.len();
+        for (&v, &start) in self.order.iter().zip(&self.starts).rev() {
+            let tail_sigma = self.vertices.at(v as usize)?.sigma;
+            if !tail_sigma.is_finite() {
+                return Err(Fault::PATH_COUNT_OVERFLOW);
+            }
+            let heads = self.heads.get(start..end).ok_or(Fault::INTERNAL)?;
+            let mut handed_back = 0.0;
+            for (position, &w) in (start..end).zip(heads) {
+                let head = self.vertices.at(w as usize)?;
+                if position >= head.since {
+                    let c = tail_sigma * head.share;
+                    handed_back += head.share;
+                    let key = if directed || v < w { (v, w) } else { (w, v) };
+                    if let Some(&eid) = edge_index.get(&key) {
+                        *edge_scores.at_mut(eid)? += c;
+                    }
+                }
+            }
+            end = start;
+
+            let dependency = tail_sigma * handed_back;
+            self.vertices.at_mut(v as usize)?.share = (1.0 + dependency) / tail_sigma;
+        }
+        Ok(())
+    }
+}
+
+fn add_unweighted_edge_dependencies(
+    adj: &Adjacency,
+    directed: bool,
+    edge_index: &std::collections::HashMap<(u32, u32), usize>,
+    edge_scores: &mut [f64],
+) -> Result<(), Fault> {
+    let mut paths = ShortestPaths::new(adj);
+    let mut level = vec![UNSEEN; adj.vertex_count()];
+
+    for source in 0..adj.vertex_count() {
+        paths.begin(source)?;
+        *level.at_mut(source)? = 0;
+        paths.order.push(source as u32);
+
+        let mut next = 0;
+        while let Some(&v) = paths.order.get(next) {
+            next += 1;
+            let count = paths.expand(v as usize)?;
+            let deeper = *level.at(v as usize)? + 1;
+            for &w in adj.neighbors(v as usize) {
+                let seen = level.at_mut(w as usize)?;
+                if *seen == UNSEEN {
+                    *seen = deeper;
+                    paths.found(w, count)?;
+                    paths.order.push(w);
+                } else if *seen == deeper {
+                    paths.tied(w, count)?;
+                }
+            }
+        }
+
+        paths.accumulate_edges(directed, edge_index, edge_scores)?;
+        for &v in &paths.order {
+            *level.at_mut(v as usize)? = UNSEEN;
+        }
+    }
+    Ok(())
+}
+
+fn add_weighted_edge_dependencies(
+    adj: &Adjacency,
+    directed: bool,
+    edge_index: &std::collections::HashMap<(u32, u32), usize>,
+    edge_scores: &mut [f64],
+) -> Result<(), Fault> {
+    let mut paths = ShortestPaths::new(adj);
+    let mut search = SingleSource::new(adj.vertex_count());
+
+    for source in 0..adj.vertex_count() {
+        paths.begin(source)?;
+        search.start(source)?;
+        while let Some((v, distance)) = search.settle_next()? {
+            paths.order.push(v as u32);
+            let count = paths.expand(v)?;
+            for (&w, &weight) in adj.neighbors(v).iter().zip(adj.weights(v)) {
+                let Some(known) = search.tentative(w as usize)? else {
+                    continue;
+                };
+                let length = extend(distance, weight);
+                if same_length(length, known) {
+                    paths.tied(w, count)?;
+                } else if search.relax(w as usize, length)? {
+                    paths.found(w, count)?;
+                }
+            }
+        }
+        paths.accumulate_edges(directed, edge_index, edge_scores)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
