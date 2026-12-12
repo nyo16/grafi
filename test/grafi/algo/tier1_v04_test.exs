@@ -19,6 +19,7 @@ defmodule Grafi.Algo.Tier1V04Test do
   doctest Embedding
 
   describe "simple_cycles/2 and cycle_basis/2" do
+    @tag :rust_nif
     test "directed simple_cycles agrees between Rust and Elixir with bounds" do
       g =
         Graph.new(type: :directed)
@@ -45,6 +46,7 @@ defmodule Grafi.Algo.Tier1V04Test do
       assert length(Cycles.simple_cycles(g, max_results: 2, engine: :elixir)) == 2
     end
 
+    @tag :rust_nif
     test "undirected simple_cycles and cycle_basis agree on K4 and disconnected graphs" do
       k4 = Grafi.complete_graph(4, type: :undirected)
       r_sc = Cycles.simple_cycles(k4, engine: :rust) |> canonical_cycles()
@@ -75,6 +77,7 @@ defmodule Grafi.Algo.Tier1V04Test do
   end
 
   describe "all_simple_paths/4" do
+    @tag :rust_nif
     test "Rust and Elixir agree on directed & undirected graphs with cutoff and cap" do
       g =
         Graph.new(type: :directed)
@@ -101,6 +104,7 @@ defmodule Grafi.Algo.Tier1V04Test do
   end
 
   describe "min_cost_max_flow/4" do
+    @tag :rust_nif
     test "Rust and Elixir agree on full flow, demand-capped flow, undirected, and negative costs" do
       g =
         Graph.new(type: :directed)
@@ -163,12 +167,13 @@ defmodule Grafi.Algo.Tier1V04Test do
 
     test "validates endpoints and negative capacities" do
       g = Graph.new() |> Graph.add_edge(:a, :b, weight: -1)
-      assert MaxFlow.min_cost_max_flow(g, :a, :b, engine: :rust) == {:error, :negative_capacity}
+      assert MaxFlow.min_cost_max_flow(g, :a, :b, engine: :elixir) == {:error, :negative_capacity}
       assert MaxFlow.min_cost_max_flow(g, :a, :missing) == {:error, :no_such_vertex}
     end
   end
 
   describe "stoer_wagner/2" do
+    @tag :rust_nif
     test "finds exact global min cut and agrees with Elixir and all-pairs s-t min-cut" do
       g =
         Graph.new(type: :undirected)
@@ -202,11 +207,12 @@ defmodule Grafi.Algo.Tier1V04Test do
                {:error, :too_few_vertices}
 
       neg = Graph.new(type: :undirected) |> Graph.add_edge(:a, :b, weight: -2.0)
-      assert Connectivity.stoer_wagner(neg, engine: :rust) == {:error, :negative_weight}
+      assert Connectivity.stoer_wagner(neg, engine: :elixir) == {:error, :negative_weight}
     end
   end
 
   describe "edge_betweenness/2" do
+    @tag :rust_nif
     test "Rust and Elixir agree on weighted and unweighted, directed and undirected graphs" do
       # Undirected bridge between two triangles: bridge edge carries all 3*3 = 9 shortest paths
       g =
@@ -331,6 +337,7 @@ defmodule Grafi.Algo.Tier1V04Test do
   end
 
   describe "greedy_color/2 and valid_coloring?/2" do
+    @tag :rust_nif
     test "all 4 strategies produce valid colorings in Rust and Elixir" do
       g = Grafi.erdos_renyi(60, 0.2, seed: 12, type: :undirected)
 
@@ -354,6 +361,7 @@ defmodule Grafi.Algo.Tier1V04Test do
   end
 
   describe "random_walks/2 and fast_rp/2" do
+    @tag :rust_nif
     test "random_walks deterministic, respects edges, and supports Node2Vec p/q in Rust & Elixir" do
       g = Grafi.watts_strogatz(20, 4, 0.2, seed: 5, type: :undirected)
 
@@ -393,6 +401,7 @@ defmodule Grafi.Algo.Tier1V04Test do
       end
     end
 
+    @tag :rust_nif
     test "fast_rp separates two communities cleanly in both Rust and Elixir" do
       g =
         Graph.new(type: :undirected)

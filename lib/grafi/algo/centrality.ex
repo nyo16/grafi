@@ -447,11 +447,11 @@ defmodule Grafi.Algo.Centrality do
     end
 
     if weighted? do
-      for e <- Graph.edges(g) do
+      Enum.each(Graph.edges(g), fn e ->
         if e.weight <= 0 do
           raise ArgumentError, "weighted edge_betweenness requires strictly positive edge weights"
         end
-      end
+      end)
     end
 
     if Graph.num_edges(g) == 0 do

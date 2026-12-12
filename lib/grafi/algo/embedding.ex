@@ -81,11 +81,11 @@ defmodule Grafi.Algo.Embedding do
         raise ArgumentError, "expected :starts to be a list or nil, got: #{inspect(starts)}"
       end
 
-      for s <- starts do
+      Enum.each(starts, fn s ->
         unless Graph.has_vertex?(g, s) do
           raise ArgumentError, "start vertex #{inspect(s)} is not in the graph"
         end
-      end
+      end)
     end
 
     if Graph.empty?(g) or starts == [] do
@@ -315,11 +315,11 @@ defmodule Grafi.Algo.Embedding do
 
   defp random_walks_elixir(g, starts, walk_len, walks_per, p, q, weighted, seed) do
     if weighted do
-      for e <- Graph.edges(g) do
+      Enum.each(Graph.edges(g), fn e ->
         if e.weight < 0 do
           raise ArgumentError, "weighted random walks require non-negative edge weights"
         end
-      end
+      end)
     end
 
     vs = Graph.vertices(g) |> Enum.sort()
@@ -405,11 +405,11 @@ defmodule Grafi.Algo.Embedding do
 
   defp fast_rp_elixir(g, dim, iter_weights, norm, weighted, seed) do
     if weighted do
-      for e <- Graph.edges(g) do
+      Enum.each(Graph.edges(g), fn e ->
         if e.weight < 0 do
           raise ArgumentError, "weighted fast_rp requires non-negative edge weights"
         end
-      end
+      end)
     end
 
     vs = Graph.vertices(g) |> Enum.sort()
