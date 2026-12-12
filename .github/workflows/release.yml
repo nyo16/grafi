@@ -45,6 +45,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Artefacts are tagged with the build runtime's NIF version. OTP 26-28 is
   # NIF 2.17 (mix.exs make_precompiler_nif_versions); OTP 29 loads it too.
   OTP_VERSION: "28"
@@ -82,6 +83,19 @@ jobs:
       - name: Check the tag matches @version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
+          tag_version="${GITHUB_REF#refs/tags/v}"
+          # Reject newlines / unexpected characters before regex matching.
+          case "$tag_version" in
+            ''|*[!0-9A-Za-z.+-]*)
+              echo "::error::refusing to release '${GITHUB_REF}': version '${tag_version}' has invalid characters" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$tag_version" |
+            grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error::refusing to release '${GITHUB_REF}': version '${tag_version}' is not semver" >&2
+            exit 1
+          fi
           version=$(sed -n 's/^  @version "\(.*\)"$/\1/p' mix.exs)
           case "$version" in
             *-dev*) echo "mix.exs @version $version is a development version; bump it before tagging" >&2; exit 1 ;;
@@ -210,6 +224,19 @@ jobs:
       - name: Check the tag matches @version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
+          tag_version="${GITHUB_REF#refs/tags/v}"
+          # Reject newlines / unexpected characters before regex matching.
+          case "$tag_version" in
+            ''|*[!0-9A-Za-z.+-]*)
+              echo "::error::refusing to release '${GITHUB_REF}': version '${tag_version}' has invalid characters" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s' "$tag_version" |
+            grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error::refusing to release '${GITHUB_REF}': version '${tag_version}' is not semver" >&2
+            exit 1
+          fi
           version=$(sed -n 's/^  @version "\(.*\)"$/\1/p' mix.exs)
           case "$version" in
             *-dev*) echo "mix.exs @version $version is a development version; bump it before tagging" >&2; exit 1 ;;
@@ -220,9 +247,13 @@ jobs:
           fi
 
       # The Linux builds install the pinned toolchain inside their container;
-      # the macOS build uses the runner's rustup.
+      # the macOS build uses the runner's rustup. Never let PR builds overwrite
+      # release caches.
       - uses: ./.github/actions/setup-rust
         if: runner.os == 'macOS'
+        with:
+          cache-key: release-${{ matrix.target }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Build and pack the Rust NIF
         run: .github/scripts/build-release-rust-nif.sh "${{ matrix.target }}" "$ARTEFACT_DIR"
@@ -410,6 +441,32 @@ jobs:
             artefacts/*.tar.gz artefacts/*.tar.gz.sha256 \
             artefacts/checksum.exs artefacts/checksum-Elixir.Grafi.NIF.Rust.exs \
             NOTICE LICENSES/RUST-THIRD-PARTY.md "igraph-${IGRAPH_VERSION}.tar.gz"
+
+      # Push both generated checksum files to a branch so syncing them back to
+      # master (step 5 of RELEASING.md) is a one-click PR. Passes the token
+      # only to `git push` so credentials never sit in .git/config.
+      - name: Push checksum files to a branch for a PR into master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          branch="checksums/v${version}"
+          cp artefacts/checksum.exs checksum.exs
+          cp artefacts/checksum-Elixir.Grafi.NIF.Rust.exs checksum-Elixir.Grafi.NIF.Rust.exs
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add checksum.exs checksum-Elixir.Grafi.NIF.Rust.exs
+          if git diff --staged --quiet; then
+            echo "checksum files unchanged; nothing to push"
+            exit 0
+          fi
+          git commit -m "Update checksums ${version}"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push --force origin "HEAD:refs/heads/${branch}"
+          echo "::notice::Open a PR from ${branch} into master: https://github.com/${GITHUB_REPOSITORY}/compare/master...${branch}"
 
   # End to end, as a Hex consumer: download from the release URL, verify
   # against the published checksum files, and load on every target. The

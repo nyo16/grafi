@@ -1,8 +1,18 @@
 name: Set up Rust
 description: >
   Install the toolchain pinned in native/grafi_rs/rust-toolchain.toml with the
-  runner's rustup, and cache cargo's registry and the crate's build directory.
-  No third-party action: GitHub-hosted runners ship rustup.
+  runner's rustup, and cache cargo's registry and crate build directory with
+  Swatinem/rust-cache.
+
+inputs:
+  cache-key:
+    description: Extra cache key discriminator (e.g. target or job name)
+    required: false
+    default: ""
+  save-if:
+    description: Whether to save the Rust cache (set false on PRs in release.yml)
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -16,12 +26,8 @@ runs:
         rustup toolchain install
         cargo --version
 
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          native/grafi_rs/target
-        key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('native/grafi_rs/rust-toolchain.toml', 'native/grafi_rs/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-cargo-
+        workspaces: native/grafi_rs
+        key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-if }}

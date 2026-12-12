@@ -64,10 +64,11 @@ artefacts.
    - after approval in the `release` environment: verifies all 10 artefacts
      (4 igraph + 6 Rust, exact expected names), writes `checksum.exs` and
      `checksum-Elixir.Grafi.NIF.Rust.exs` from the built bytes, records build
-     provenance attestations for all 10, and creates the release with
+     provenance attestations for all 10, creates the release with
      everything attached in one step (draft, upload, publish): the 10
      artefacts, their `.sha256` files, both checksum files, `NOTICE`,
-     `LICENSES/RUST-THIRD-PARTY.md`, and the igraph source tarball. An
+     `LICENSES/RUST-THIRD-PARTY.md`, and the igraph source tarball, and pushes
+     both checksum files to a `checksums/vX.Y.Z` branch for a follow-up PR. An
      existing release is never reused;
    - downloads the published artefacts from the release URL as a Hex consumer
      would, on all 6 Rust targets (including musl in Alpine, and OTP 26 & 29
@@ -105,9 +106,10 @@ artefacts.
    `publish` job log (hex.pm → Dashboard → Staged releases) and approve it.
    Until then `grafi X.Y.Z` is not on Hex; a staged release expires after
    7 days.
-5. **Back to development.** In one PR, commit the release's `checksum.exs`
-   and `checksum-Elixir.Grafi.NIF.Rust.exs` (a record of what shipped) and
-   set `@version` to the next `X.Y.(Z+1)-dev`.
+5. **Back to development.** Open a PR from the auto-pushed `checksums/vX.Y.Z`
+   branch (link printed in the `upload` job log) and bump `@version` in
+   `mix.exs` to the next `X.Y.(Z+1)-dev`, so `master` carries a record of both
+   shipped checksum files and returns to source builds.
 
 ## Supported targets and runtimes
 
